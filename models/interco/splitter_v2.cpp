@@ -317,6 +317,9 @@ vp::IoReqStatus Splitter::issue(vp::IoReq *parent)
         sub->set_size(iter_size);
         sub->set_data(data);
         sub->set_opcode(opcode);
+        // Atomics return the previous value through the second data
+        sub->set_second_data(parent->get_second_data() ?
+            parent->get_second_data() + (data - parent->get_data()) : NULL);
         sub->set_resp_status(vp::IO_RESP_OK);
 
         addr += iter_size;

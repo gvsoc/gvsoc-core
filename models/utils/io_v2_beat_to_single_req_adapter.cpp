@@ -293,6 +293,7 @@ vp::IoRespAck IoV2BeatToSingleReqAdapter::resp_handler(vp::Block *__this, vp::Io
     if (!self->issued.empty() && self->issued.front() == req)
     {
         self->issued.pop_front();
+        self->issued_done.pop_front();
         int64_t lane_wait = 0;
         if (!self->issued_lane_wait.empty())
         {
@@ -301,6 +302,16 @@ vp::IoRespAck IoV2BeatToSingleReqAdapter::resp_handler(vp::Block *__this, vp::Io
         }
         self->complete_read_beat(req, req->get_resp_status(),
                                  req->get_full_latency() + lane_wait);
+        // The sub-reads behind it which were answered inline can complete now
+        while (!self->issued.empty() && self->issued_done.front() >= 0)
+        {
+            vp::IoReq *done = self->issued.front();
+            int64_t latency = self->issued_done.front() + self->issued_lane_wait.front();
+            self->issued.pop_front();
+            self->issued_done.pop_front();
+            self->issued_lane_wait.pop_front();
+            self->complete_read_beat(done, done->get_resp_status(), latency);
+        }
         self->issue_pending_sub_reads();
         self->reschedule_fsm();
         return vp::IO_RESP_ACCEPTED;
@@ -413,20 +424,28 @@ bool IoV2BeatToSingleReqAdapter::issue_one_sub_read()
         this->issue_bursts.pop_front();
     }
 
-    if (st == vp::IO_REQ_DONE)
+    if (st == vp::IO_REQ_DONE && this->issued.empty())
     {
-        // Inline completion. A single-req slave is consistent within a burst, so
-        // no async sub-read may be outstanding ahead of this one.
-        this->traces.assert(this->issued.empty(),
-            "SingleReq slave mixed inline and async responses within a burst");
+        // Inline completion, nothing older pending: complete it now.
         this->complete_read_beat(r, r->get_resp_status(),
             r->get_full_latency() + lane_wait);
+    }
+    else if (st == vp::IO_REQ_DONE)
+    {
+        // Inline completion behind sub-reads still awaiting their async
+        // response (the downstream is a router whose targets answer
+        // differently): responses go upstream in order, it completes once the
+        // older ones have.
+        this->issued.push_back(r);
+        this->issued_lane_wait.push_back(lane_wait);
+        this->issued_done.push_back(r->get_full_latency());
     }
     else
     {
         // GRANTED: track the req in issue order, awaiting the async resp().
         this->issued.push_back(r);
         this->issued_lane_wait.push_back(lane_wait);
+        this->issued_done.push_back(-1);
     }
     // read_bursts_until_issued: the burst no longer holds its slot, once
     // everything above is done (the master may send the next one at once)
@@ -1082,6 +1101,7 @@ void IoV2BeatToSingleReqAdapter::reset(bool active)
         }
         this->issued.clear();
         this->issued_lane_wait.clear();
+        this->issued_done.clear();
         for (ReadLane &lane : this->read_lanes)
         {
             lane.next_free = 0;

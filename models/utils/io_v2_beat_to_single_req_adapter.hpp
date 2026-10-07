@@ -286,6 +286,11 @@ private:
     // Cycles each async sub-read waited in its lane queue, in issue order (added
     // to its response latency).
     std::deque<int64_t> issued_lane_wait;
+    // Per entry of `issued`: -1 while its response is awaited, else the latency
+    // of a sub-read answered inline while older ones were still awaited. Such
+    // a sub-read completes in order, when it reaches the front (the downstream
+    // may be a router mixing targets answering inline and asynchronously).
+    std::deque<int64_t> issued_done;
     // First cycle a read beat can enter the lane queues (now if they have room).
     int64_t read_lanes_ready(int64_t now);
     // Queue one read beat in the lanes; returns how long its data is delayed by

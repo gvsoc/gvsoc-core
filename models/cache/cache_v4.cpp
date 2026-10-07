@@ -151,7 +151,9 @@ private:
     unsigned int step_lru();
     unsigned int get_refill_way(unsigned int line_index);
     void enable(bool e);
-    void flush();
+    // Not flush(), which would override vp::Block::flush, called whenever the
+    // simulation reaches an interactive point (GUI, gdb), and invalidate the cache
+    void flush_cache();
     void flush_line_op(unsigned int addr);
 
     // Derived geometry (computed in the ctor from cfg)
@@ -323,7 +325,7 @@ void Cache::reset(bool active)
 {
     if (active)
     {
-        this->flush();
+        this->flush_cache();
         this->enabled = this->cfg.enabled;
         this->refill_event.release();
         this->refill_retry_pending = false;
@@ -785,7 +787,7 @@ void Cache::flush_line_op(unsigned int addr)
 }
 
 
-void Cache::flush()
+void Cache::flush_cache()
 {
     this->trace.msg(vp::Trace::LEVEL_INFO, "Flushing whole cache\n");
     for (unsigned int i = 0; i < this->nb_sets; i++)
@@ -1391,7 +1393,7 @@ void Cache::enable_sync(vp::Block *__this, bool active)
 void Cache::flush_sync(vp::Block *__this, bool active)
 {
     Cache *_this = (Cache *)__this;
-    if (active) _this->flush();
+    if (active) _this->flush_cache();
 }
 
 void Cache::flush_line_sync(vp::Block *__this, bool active)

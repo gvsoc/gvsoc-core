@@ -133,7 +133,9 @@ private:
     unsigned int stepLru();
     bool ioReq(vp::IoReq *req, int i);
     void enable(bool enable);
-    void flush();
+    // Not flush(), which would override vp::Block::flush, called whenever the
+    // simulation reaches an interactive point (GUI, gdb), and invalidate the cache
+    void flush_cache();
     void flush_line(unsigned int addr);
     
 #ifdef CONFIG_FAULT_INJECTION
@@ -145,7 +147,7 @@ void Cache::reset(bool active)
 {
     if (active)
     {
-        this->flush();
+        this->flush_cache();
         this->enabled = this->enabled_at_reset;
         this->refill_event.release();
 
@@ -290,7 +292,7 @@ cache_line_t *Cache::refill(int line_index, unsigned int addr, unsigned int tag,
 
     this->trace.msg(vp::Trace::LEVEL_DEBUG, "Refilling line (addr: 0x%x, index: %d)\n", full_addr, line_index);
     // Flush the line in case it is dirty to copy it back outside
-    // flush();
+    // flush_cache();
 
     line->tag_event.event((uint8_t *)&full_addr);
 
@@ -362,7 +364,7 @@ void Cache::flush_line(unsigned int addr)
     }
 }
 
-void Cache::flush()
+void Cache::flush_cache()
 {
     this->trace.msg(vp::Trace::LEVEL_INFO, "Flushing whole cache\n");
     for (int i = 0; i < this->nb_sets; i++)
@@ -540,7 +542,7 @@ void Cache::flush_sync(vp::Block *__this, bool active)
     Cache *_this = (Cache *)__this;
     if (active)
     {
-        _this->flush();
+        _this->flush_cache();
     }
 }
 

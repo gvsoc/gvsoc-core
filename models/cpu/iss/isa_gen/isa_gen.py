@@ -514,6 +514,13 @@ def decode_most_specific(instrs, patterns):
             if other not in instrs and other_mask & ~mask == 0 and (other_value ^ value) & other_mask == 0:
                 return instrs[0]
 
+    if len(best) > 1:
+        # An extension may reuse the encoding of an instruction the ISA
+        # disables (e.g. an RV64 one on RV32): the active one wins
+        active = [instr for instr in best if instr.active]
+        if len(active) == 1:
+            best = active
+
     if len(best) != 1:
         error = 'The decoder cannot choose between the following instructions:\n'
         for instr in instrs:

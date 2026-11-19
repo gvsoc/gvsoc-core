@@ -159,6 +159,9 @@ bool IoV2SingleReqWidthAdapter::issue_chunks()
         r->is_last = true;
         r->burst_id = -1;
         r->initiator = this;
+        // Every chunk is its own transaction: it carries the master's user
+        // bytes, which stay alive until we hand its request back.
+        r->set_user(this->up->get_user());
 
         this->trace.msg(vp::Trace::LEVEL_TRACE,
             "Issue chunk (up=%p, addr=0x%lx, size=%lu, idx=%d)\n",

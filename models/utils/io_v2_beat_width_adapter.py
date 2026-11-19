@@ -61,13 +61,18 @@ class IoV2BeatWidthAdapterConfig(Config):
         "0 = auto (2). Larger values let the adapter absorb a whole write "
         "burst at the upstream rate before throttling the writer."
     ))
+    user_width: int = cfg_field(default=0, dump=True, desc=(
+        "User bytes (AXI AWUSER / ARUSER) carried by the requests of the "
+        "upstream master, copied onto the downstream requests built from "
+        "them. 0 when the master drives no user bits."
+    ))
 
 
 class IoV2BeatWidthAdapter(Component):
 
     def __init__(self, parent: Component, name: str, input_width: int,
                  output_width: int, read_fifo_depth: int = 0,
-                 write_fifo_depth: int = 0):
+                 write_fifo_depth: int = 0, user_width: int = 0):
         if input_width <= 0 or output_width <= 0:
             raise RuntimeError(
                 f'IoV2BeatWidthAdapter requires positive beat widths '
@@ -80,13 +85,17 @@ class IoV2BeatWidthAdapter(Component):
 
         super().__init__(parent, name, config=IoV2BeatWidthAdapterConfig(
             input_width=input_width, output_width=output_width,
-            read_fifo_depth=read_fifo_depth, write_fifo_depth=write_fifo_depth))
+            read_fifo_depth=read_fifo_depth, write_fifo_depth=write_fifo_depth,
+            user_width=user_width))
         self.set_component('utils.io_v2_beat_width_adapter')
         self._input_width = input_width
         self._output_width = output_width
+        self._user_width = user_width
 
     def i_INPUT(self) -> SlaveItf:
-        return SlaveItf(self, 'input', signature=IoV2Beat(self._input_width))
+        return SlaveItf(self, 'input', signature=IoV2Beat(
+            self._input_width, user_width=self._user_width))
 
     def o_OUTPUT(self, slave: SlaveItf):
-        self.itf_bind('output', slave, signature=IoV2Beat(self._output_width))
+        self.itf_bind('output', slave, signature=IoV2Beat(
+            self._output_width, user_width=self._user_width))

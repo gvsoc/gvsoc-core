@@ -50,7 +50,8 @@ class IoV2SingleReqWidthAdapterConfig(Config):
 
 class IoV2SingleReqWidthAdapter(Component):
 
-    def __init__(self, parent: Component, name: str, width: int):
+    def __init__(self, parent: Component, name: str, width: int,
+                 user_width: int = 0):
         if width <= 0 or (width & (width - 1)) != 0:
             raise RuntimeError(
                 f'IoV2SingleReqWidthAdapter requires a power-of-two width '
@@ -59,9 +60,14 @@ class IoV2SingleReqWidthAdapter(Component):
             width=width))
         self.set_component('utils.io_v2_single_req_width_adapter')
         self._width = width
+        # User bits: the split sub-accesses point at the master's user bytes,
+        # so the width only shows on the signatures.
+        self._user_width = user_width
 
     def i_INPUT(self) -> SlaveItf:
-        return SlaveItf(self, 'input', signature=IoV2SingleReq())
+        return SlaveItf(self, 'input', signature=IoV2SingleReq(
+            user_width=self._user_width))
 
     def o_OUTPUT(self, slave: SlaveItf):
-        self.itf_bind('output', slave, signature=IoV2SingleReq(self._width))
+        self.itf_bind('output', slave, signature=IoV2SingleReq(
+            self._width, user_width=self._user_width))

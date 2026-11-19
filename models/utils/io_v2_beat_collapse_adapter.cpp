@@ -59,6 +59,8 @@
 #include <vp/itf/io_v2.hpp>
 #include <vp/debug_mem.hpp>
 
+#include <utils/io_v2_beat_collapse_adapter/io_v2_beat_collapse_adapter_config.hpp>
+
 class IoV2BeatCollapseAdapter : public vp::Component, public vp::DebugMemIf
 {
 public:
@@ -72,6 +74,8 @@ public:
     void debug_mem_regions(std::vector<vp::DebugMemRegion> &regions,
         uint64_t local_base, uint64_t window_size, uint64_t entry_base,
         int depth) override;
+
+    IoV2BeatCollapseAdapterConfig cfg;
 
 private:
     static vp::IoReqStatus in_req(vp::Block *__this, vp::IoReq *req);
@@ -99,6 +103,10 @@ private:
     // master's payload) — the beat target frees a granted write beat, so it
     // must be allocator-backed.
     vp::IoReqAllocator *zero_allocator;
+    // Size-0 pool whose requests carry the master's user bytes (config
+    // user_width), for the write beats of masters driving user bits. NULL
+    // when the master has none.
+    vp::IoReqAllocator *zero_user_allocator = nullptr;
     // Read fill cursor: cumulative bytes copied from response-beat payloads
     // into the master's buffer.
     uint64_t pending_offset = 0;
@@ -109,13 +117,17 @@ private:
 
 
 IoV2BeatCollapseAdapter::IoV2BeatCollapseAdapter(vp::ComponentConf &config)
-    : vp::Component(config)
+    : vp::Component(config, this->cfg)
 {
     this->traces.new_trace("trace", &this->trace, vp::DEBUG);
     this->new_slave_port("input", &this->in);
     this->new_master_port("output", &this->out);
 
     this->zero_allocator = vp::IoReqAllocator::get(0);
+    if (this->cfg.user_width != 0)
+    {
+        this->zero_user_allocator = vp::IoReqAllocator::get(0, this->cfg.user_width);
+    }
 }
 
 void IoV2BeatCollapseAdapter::reset(bool active)
@@ -164,7 +176,9 @@ vp::IoReqStatus IoV2BeatCollapseAdapter::in_req(vp::Block *__this, vp::IoReq *re
     // big-packet-form write is a one-beat burst, acknowledged once.
     if (req->get_opcode() == vp::WRITE)
     {
-        vp::IoReq *beat = self->zero_allocator->alloc();
+        // The beat carries a copy of the master's user bytes, if any.
+        vp::IoReq *beat = vp::io_v2_alloc_with_user(self->zero_allocator,
+            self->zero_user_allocator, req);
         beat->prepare();
         beat->set_addr(req->get_addr());
         beat->set_size(req->get_size());
@@ -224,6 +238,9 @@ vp::IoReqStatus IoV2BeatCollapseAdapter::in_req(vp::Block *__this, vp::IoReq *re
     dn->is_last  = true;
     dn->burst_id = req->burst_id;
     dn->initiator = nullptr;
+    // Our own non-pooled request: point at the master's user bytes, alive
+    // until we hand its request back.
+    dn->set_user(req->get_user());
 
     vp::IoReqStatus st = self->out.req(dn);
 

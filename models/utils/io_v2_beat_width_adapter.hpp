@@ -261,6 +261,11 @@ private:
     vp::IoReqAllocator *in_beat_allocator;
     vp::IoReqAllocator *out_beat_allocator;
     vp::IoReqAllocator *desc_allocator;
+    // Same pools for the downstream requests carrying the upstream master's
+    // user bytes (config user_width): first write chunks and read
+    // descriptors. NULL when the master drives no user bits.
+    vp::IoReqAllocator *out_beat_user_allocator = nullptr;
+    vp::IoReqAllocator *desc_user_allocator = nullptr;
 
     vp::IoSlave in;
     vp::IoMaster out;

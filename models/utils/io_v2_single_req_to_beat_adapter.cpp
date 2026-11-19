@@ -127,6 +127,10 @@ private:
     // master's payload) — the beat target frees a granted write beat, so it
     // must be allocator-backed.
     vp::IoReqAllocator *zero_allocator;
+    // Size-0 pool whose requests carry the master's user bytes (config
+    // user_width), for the write beats of masters driving user bits. NULL
+    // when the master has none.
+    vp::IoReqAllocator *zero_user_allocator = nullptr;
     std::vector<AccessCtx *> live;     // in-flight accesses, for reset cleanup
     std::vector<AccessCtx *> ctx_pool; // freelist (process-lifetime)
 };
@@ -140,6 +144,10 @@ IoV2SingleReqToBeatAdapter::IoV2SingleReqToBeatAdapter(vp::ComponentConf &config
     this->beat_width = (int)this->cfg.beat_width;
 
     this->zero_allocator = vp::IoReqAllocator::get(0);
+    if (this->cfg.user_width != 0)
+    {
+        this->zero_user_allocator = vp::IoReqAllocator::get(0, this->cfg.user_width);
+    }
 
     this->new_slave_port("input", &this->in);
     this->new_master_port("output", &this->out);
@@ -193,7 +201,9 @@ vp::IoReqStatus IoV2SingleReqToBeatAdapter::in_req(vp::Block *__this, vp::IoReq 
         ctx->up = req;
         ctx->is_write = true;
 
-        vp::IoReq *beat = self->zero_allocator->alloc();
+        // The beat carries a copy of the master's user bytes, if any.
+        vp::IoReq *beat = vp::io_v2_alloc_with_user(self->zero_allocator,
+            self->zero_user_allocator, req);
         beat->prepare();
         beat->set_addr(req->get_addr());
         beat->set_size(req->get_size());
@@ -276,6 +286,9 @@ vp::IoReqStatus IoV2SingleReqToBeatAdapter::in_req(vp::Block *__this, vp::IoReq 
     dn->is_last = true;
     dn->burst_id = req->burst_id;
     dn->initiator = ctx;
+    // Embedded, non-pooled request: point at the master's user bytes, alive
+    // until we hand its request back.
+    dn->set_user(req->get_user());
 
     vp::IoReqStatus st = self->out.req(dn);
 

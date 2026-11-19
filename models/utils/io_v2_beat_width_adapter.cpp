@@ -71,6 +71,12 @@ IoV2BeatWidthAdapter::IoV2BeatWidthAdapter(vp::ComponentConf &config)
     this->in_beat_allocator = vp::IoReqAllocator::get(this->input_width);
     this->out_beat_allocator = vp::IoReqAllocator::get(this->output_width);
     this->desc_allocator = vp::IoReqAllocator::get(0);
+    if (this->cfg.user_width != 0)
+    {
+        this->out_beat_user_allocator = vp::IoReqAllocator::get(this->output_width,
+            this->cfg.user_width);
+        this->desc_user_allocator = vp::IoReqAllocator::get(0, this->cfg.user_width);
+    }
 
     this->new_slave_port("input", &this->in);
     this->new_master_port("output", &this->out);
@@ -250,7 +256,9 @@ vp::IoReqStatus IoV2BeatWidthAdapter::submit_read(vp::IoReq *req)
     // Forward our own data-less descriptor (initiator-owned: we free it once
     // its response stream completes). Downstream beats reference `burst`
     // through their initiator, copied from the descriptor by the producer.
-    vp::IoReq *dn = this->desc_allocator->alloc();
+    // The descriptor carries a copy of the upstream user bytes, if any.
+    vp::IoReq *dn = vp::io_v2_alloc_with_user(this->desc_allocator,
+        this->desc_user_allocator, req);
     dn->prepare();
     dn->set_addr(burst->burst_addr);
     dn->set_size(burst->total);
@@ -578,7 +586,10 @@ vp::IoReqStatus IoV2BeatWidthAdapter::submit_write(vp::IoReq *req)
         this->traces.assert(this->cur_chunk == nullptr,
             "zero-size write inside a packed burst (req=%p)", req);
         this->cur_chunk = this->alloc_chunk();
-        this->cur_chunk->req = this->out_beat_allocator->alloc();
+        this->cur_chunk->req = up_first
+            ? vp::io_v2_alloc_with_user(this->out_beat_allocator,
+                this->out_beat_user_allocator, req)
+            : this->out_beat_allocator->alloc();
         this->cur_chunk->burst = burst;
         this->cur_chunk->addr = addr;
         this->cur_chunk->is_first = up_first;
@@ -598,7 +609,12 @@ vp::IoReqStatus IoV2BeatWidthAdapter::submit_write(vp::IoReq *req)
         if (this->cur_chunk == nullptr)
         {
             this->cur_chunk = this->alloc_chunk();
-            this->cur_chunk->req = this->out_beat_allocator->alloc();
+            // The first chunk of the burst carries a copy of the upstream
+            // first beat's user bytes, if any.
+            this->cur_chunk->req = up_first && off == 0
+                ? vp::io_v2_alloc_with_user(this->out_beat_allocator,
+                    this->out_beat_user_allocator, req)
+                : this->out_beat_allocator->alloc();
             this->cur_chunk->burst = burst;
             this->cur_chunk->addr = addr + off;
             this->cur_chunk->is_first = up_first && off == 0;

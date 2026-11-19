@@ -49,18 +49,27 @@ class IoV2SingleReqToBeatAdapterConfig(Config):
         "Beat width in bytes of the downstream beat slave (used for tracing "
         "and the single-beat contract checks in asserts builds)."
     ))
+    user_width: int = cfg_field(default=0, dump=True, desc=(
+        "User bytes (AXI AWUSER / ARUSER) carried by the requests of the "
+        "upstream master, copied onto the downstream requests built from "
+        "them. 0 when the master drives no user bits."
+    ))
 
 
 class IoV2SingleReqToBeatAdapter(Component):
 
-    def __init__(self, parent: Component, name: str, beat_width: int):
+    def __init__(self, parent: Component, name: str, beat_width: int,
+                 user_width: int = 0):
         super().__init__(parent, name, config=IoV2SingleReqToBeatAdapterConfig(
-            beat_width=beat_width))
+            beat_width=beat_width, user_width=user_width))
         self.set_component('utils.io_v2_single_req_to_beat_adapter')
         self._beat_width = beat_width
+        self._user_width = user_width
 
     def i_INPUT(self) -> SlaveItf:
-        return SlaveItf(self, 'input', signature=IoV2SingleReq())
+        return SlaveItf(self, 'input', signature=IoV2SingleReq(
+            user_width=self._user_width))
 
     def o_OUTPUT(self, slave: SlaveItf):
-        self.itf_bind('output', slave, signature=IoV2Beat(self._beat_width))
+        self.itf_bind('output', slave, signature=IoV2Beat(
+            self._beat_width, user_width=self._user_width))

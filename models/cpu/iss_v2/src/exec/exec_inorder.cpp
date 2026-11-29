@@ -243,6 +243,12 @@ void ExecInOrder::exec_instr(vp::Block *__this, vp::ClockEvent *event)
         {
             iss->timing.event_insn_latency_account(insn, insn->latency);
         }
+
+        // Instructions executed by a unit shared with other cores
+        if (insn->resource_id >= 0)
+        {
+            iss->resources.insn_account(insn);
+        }
 #endif
 
         // Since power instruction information is filled when the instruction is decoded,
@@ -415,6 +421,11 @@ void ExecInOrder::exec_instr_check_all(vp::Block *__this, vp::ClockEvent *event)
         if (insn->latency > 0)
         {
             _this->iss.timing.event_insn_latency_account(insn, insn->latency);
+        }
+
+        if (insn->resource_id >= 0)
+        {
+            _this->iss.resources.insn_account(insn);
         }
 #endif
 

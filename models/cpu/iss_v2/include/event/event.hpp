@@ -146,6 +146,9 @@ public:
     // contention, etc. Default: no-op, so cores that don't tag any insn
     // and don't override this pay nothing beyond the latency != 0 check.
     virtual inline void event_insn_latency_account(iss_insn_t *insn, int latency) {}
+    // Cycles an instruction of a resource waited for its shared unit (see
+    // Resources), for the performance counters of the core
+    virtual inline void event_resource_stall(int id, int64_t cycles) {}
     // Called by the shared rv32m.hpp div/divu/rem/remu handlers with the
     // live operand values, so per-core events classes can model
     // operand-dependent latency (e.g. the RI5CY divider's serial

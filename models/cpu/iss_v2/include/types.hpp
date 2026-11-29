@@ -148,14 +148,6 @@ typedef struct iss_insn_s iss_insn_t;
 typedef struct iss_insn_cache_s iss_insn_cache_t;
 typedef struct iss_decoder_item_s iss_decoder_item_t;
 
-// Structure describing an instance of a resource.
-// This is used to account timing on shared resources.
-// Each instance can accept accesses concurently.
-typedef struct
-{
-    int64_t cycles; // Indicate the time where the next access to this resource is possible
-} iss_resource_instance_t;
-
 typedef enum
 {
     ISS_DECODER_ARG_TYPE_NONE,
@@ -436,7 +428,6 @@ typedef struct iss_insn_s
     uint32_t sb_out_vreg_mask;
     iss_addr_t addr;
     iss_reg_t opcode;
-    iss_reg_t (*resource_handler)(Iss *, iss_insn_t *, iss_reg_t);
     // Full and fast handlers of an instruction with a stub, see iss_stub_handler
     iss_reg_t (*stub_handler)(Iss *, iss_insn_t *, iss_reg_t);
     iss_reg_t (*stub_fast_handler)(Iss *, iss_insn_t *, iss_reg_t);

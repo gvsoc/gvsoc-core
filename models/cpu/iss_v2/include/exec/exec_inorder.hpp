@@ -176,8 +176,6 @@ public:
 
     bool instr_disabled;
 
-    std::vector<iss_resource_instance_t *> resources; // When accesses to the resources are scheduled statically, this gives the instance allocated to this core for each resource
-
     vp::reg_1 halted;
     vp::reg_1 step_mode;
     vp::reg_1 irq_enter;

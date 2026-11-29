@@ -231,15 +231,6 @@ int Decode::decode_insn(iss_insn_t *insn, iss_reg_t pc, iss_opcode_t opcode, iss
 
     this->iss.gdbserver.decode_insn(insn, pc);
 
-// #if defined(CONFIG_GVSOC_ISS_TIMED)
-//     if (item->u.insn.resource_id != -1)
-//     {
-//         insn->resource_handler = insn->handler;
-//         insn->fast_handler = iss_resource_offload;
-//         insn->handler = iss_resource_offload;
-//     }
-// #endif
-
     insn->is_macro_op = item->u.insn.is_macro_op;
 
     if (item->u.insn.decode != NULL)

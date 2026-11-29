@@ -89,6 +89,7 @@ void Iss::reset(bool active)
     this->arch.reset(active);
     this->exec.reset(active);
     this->regfile.reset(active);
+    this->resources.reset(active);
     this->csr.reset(active);
     this->prefetch.reset(active);
     this->lsu.reset(active);
@@ -106,7 +107,7 @@ void Iss::reset(bool active)
 
 Iss::Iss(vp::ComponentConf &config)
 : vp::Component(config, this->cfg), insn_cache(*this), decode(*this), trace(*this), syscalls(*this), gdbserver(*this),
-memcheck(*this),
+memcheck(*this), resources(*this),
 
 #if defined(CONFIG_ISS_HAS_VECTOR)
 vector(*this),

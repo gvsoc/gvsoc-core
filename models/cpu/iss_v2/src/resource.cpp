@@ -60,6 +60,45 @@ void Resources::attach_tag(std::string tag, int id)
     }
 }
 
+int64_t Resources::acquire(int id, Binding &binding, int bandwidth, int stall)
+{
+    int64_t now = this->iss.clock.get_cycles();
+    int64_t wait = 0;
+
+    if (bandwidth > 0)
+    {
+        if (now < *binding.next_cycle)
+        {
+            wait = *binding.next_cycle - now;
+            *binding.next_cycle += bandwidth;
+            this->iss.exec.stall_cycles_inc(wait);
+            this->iss.timing.event_resource_stall(id, wait);
+        }
+        else
+        {
+            *binding.next_cycle = now + bandwidth;
+        }
+    }
+
+    // A blocking unit holds the core until its result is there
+    if (stall > 0)
+    {
+        this->iss.exec.stall_cycles_inc(stall);
+    }
+
+    return wait;
+}
+
+bool Resources::use(int id, int bandwidth, int stall)
+{
+    if (id >= (int)this->bindings.size() || this->bindings[id].next_cycle == NULL)
+    {
+        return false;
+    }
+    this->acquire(id, this->bindings[id], bandwidth, stall);
+    return true;
+}
+
 void Resources::insn_account(iss_insn_t *insn)
 {
     if (insn->resource_id >= (int)this->bindings.size())
@@ -73,28 +112,7 @@ void Resources::insn_account(iss_insn_t *insn)
     }
 
     int64_t now = this->iss.clock.get_cycles();
-    int64_t wait = 0;
-
-    if (binding.bandwidth > 0)
-    {
-        if (now < *binding.next_cycle)
-        {
-            wait = *binding.next_cycle - now;
-            *binding.next_cycle += binding.bandwidth;
-            this->iss.exec.stall_cycles_inc(wait);
-            this->iss.timing.event_resource_stall(insn->resource_id, wait);
-        }
-        else
-        {
-            *binding.next_cycle = now + binding.bandwidth;
-        }
-    }
-
-    // A blocking unit holds the core until its result is there
-    if (binding.stall > 0)
-    {
-        this->iss.exec.stall_cycles_inc(binding.stall);
-    }
+    int64_t wait = this->acquire(insn->resource_id, binding, binding.bandwidth, binding.stall);
 
 #ifdef CONFIG_GVSOC_ISS_REGFILE_SCOREBOARD
     uint64_t mask = insn->sb_out_reg_mask;

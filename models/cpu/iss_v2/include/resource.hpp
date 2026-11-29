@@ -44,6 +44,10 @@ public:
 
     // A retiring instruction of a resource (resource_id >= 0)
     void insn_account(iss_insn_t *insn);
+    // An instruction whose cost depends on its operands, accounted by the
+    // core on resource id with that cost in place of the one of the
+    // binding (no scoreboard latency). False if the id is not bound.
+    bool use(int id, int bandwidth, int stall);
 
 private:
     struct Binding
@@ -62,6 +66,9 @@ private:
         int64_t done;
     };
 
+    // Waits for the unit of a binding, takes it for bandwidth cycles and
+    // holds the core for stall more: returns the wait
+    int64_t acquire(int id, Binding &binding, int bandwidth, int stall);
     static void release_handler(vp::Block *__this, vp::ClockEvent *event);
     void schedule_release();
 

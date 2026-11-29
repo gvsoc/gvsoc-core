@@ -21,7 +21,9 @@ class Iss;
 // accepts an instruction bandwidth cycles after the previous one: a core
 // whose instruction finds it busy is stalled until then. The destination
 // registers of the instruction are then held in the scoreboard for latency
-// cycles, so that only the instructions using them wait.
+// cycles, so that only the instructions using them wait. A unit can instead
+// block the core: the instruction then stalls the core for `stall` more
+// cycles, whatever follows it.
 //
 // The decoder items are shared by the cores of an ISA: they only carry the
 // resource id, its cost is the binding of each core. A core without a
@@ -36,7 +38,7 @@ public:
     // Binds resource id to instance `instance` of the `nb_instances` units
     // `unit` of `scope`, with the cost of the instructions of the resource
     void bind(int id, std::string scope, std::string unit, int nb_instances, int instance,
-        int bandwidth, int latency);
+        int bandwidth, int latency, int stall=0);
     // Attaches the decoder items of a tag to a resource id
     void attach_tag(std::string tag, int id);
 
@@ -51,6 +53,7 @@ private:
         int64_t *next_cycle = NULL;
         int bandwidth = 0;
         int latency = 0;
+        int stall = 0;
     };
 
     struct Pending

@@ -18,7 +18,7 @@ Resources::Resources(Iss &iss)
 }
 
 void Resources::bind(int id, std::string scope, std::string unit, int nb_instances, int instance,
-    int bandwidth, int latency)
+    int bandwidth, int latency, int stall)
 {
     if (instance < 0 || instance >= nb_instances)
     {
@@ -44,7 +44,7 @@ void Resources::bind(int id, std::string scope, std::string unit, int nb_instanc
     {
         this->bindings.resize(id + 1);
     }
-    this->bindings[id] = {&instances[instance], bandwidth, latency};
+    this->bindings[id] = {&instances[instance], bandwidth, latency, stall};
 }
 
 void Resources::attach_tag(std::string tag, int id)
@@ -88,6 +88,12 @@ void Resources::insn_account(iss_insn_t *insn)
         {
             *binding.next_cycle = now + binding.bandwidth;
         }
+    }
+
+    // A blocking unit holds the core until its result is there
+    if (binding.stall > 0)
+    {
+        this->iss.exec.stall_cycles_inc(binding.stall);
     }
 
 #ifdef CONFIG_GVSOC_ISS_REGFILE_SCOREBOARD

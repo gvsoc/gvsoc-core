@@ -26,6 +26,14 @@ void Resources::bind(int id, std::string scope, std::string unit, int nb_instanc
             nb_instances, unit.c_str());
     }
 
+#if defined(CONFIG_GVSOC_ISS_TIMED) && !defined(CONFIG_GVSOC_ISS_REGFILE_SCOREBOARD)
+    // The results are held in the scoreboard
+    if (latency > 0)
+    {
+        this->trace.fatal("Resource %d: a latency needs the register file scoreboard\n", id);
+    }
+#endif
+
     std::vector<int64_t> &instances = units[scope + ":" + unit];
     if ((int)instances.size() < nb_instances)
     {
@@ -82,6 +90,7 @@ void Resources::insn_account(iss_insn_t *insn)
         }
     }
 
+#ifdef CONFIG_GVSOC_ISS_REGFILE_SCOREBOARD
     uint64_t mask = insn->sb_out_reg_mask;
     if (binding.latency > 0 && mask != 0)
     {
@@ -92,6 +101,7 @@ void Resources::insn_account(iss_insn_t *insn)
         this->pending.push_back({mask, now + wait + binding.latency});
         this->schedule_release();
     }
+#endif
 }
 
 void Resources::schedule_release()
@@ -132,8 +142,10 @@ void Resources::release_handler(vp::Block *__this, vp::ClockEvent *event)
         }
     }
 
+#ifdef CONFIG_GVSOC_ISS_REGFILE_SCOREBOARD
     // A register written again by a later instruction stays held for it
     iss->regfile.sb_reg_invalid_clear_mask(released & ~held);
+#endif
     _this->schedule_release();
 }
 
@@ -141,10 +153,12 @@ void Resources::reset(bool active)
 {
     if (active)
     {
+#ifdef CONFIG_GVSOC_ISS_REGFILE_SCOREBOARD
         for (Pending &pending : this->pending)
         {
             this->iss.regfile.sb_reg_invalid_clear_mask(pending.reg_mask);
         }
+#endif
         this->pending.clear();
         for (Binding &binding : this->bindings)
         {

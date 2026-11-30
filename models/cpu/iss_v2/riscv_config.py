@@ -121,6 +121,10 @@ class RiscvConfig(Config):
         "raises an interrupt (RI5CY behind a registered interrupt controller). A request "
         "removed is seen at once."
     ))
+    irq_entry_stall: int = cfg_field(default=0, dump=True, desc=(
+        "Cycles taking an interrupt costs on top of the jump to its vector (RI5CY: the pipeline "
+        "is flushed). Unlike irq_latency, no instruction executes meanwhile."
+    ))
     wfi_wake_stall: int = cfg_field(default=0, dump=True, desc=(
         "Cycles a core asleep in wfi takes to restart once woken (RI5CY: its clock is "
         "enabled again and its pipeline refilled)."
@@ -144,6 +148,14 @@ class RiscvConfig(Config):
         "True if an instruction split over two lines costs one more cycle when both lines are "
         "fetched for it, i.e. when it is reached by a jump (RI5CY: the second line is only asked "
         "for once the first one is in). Reached in sequence, the first line is already there."
+    ))
+    fetch_line_buffer: bool = cfg_field(default=False, dump=True, desc=(
+        "With fetch_lookahead and fetch_split_jump_stall, timing of a core which fetches whole "
+        "lines in an L0 buffer (RI5CY with a 128-bit instruction port), for the lines answered "
+        "later (cache misses): the line takes one more cycle to get to the core, the next line "
+        "is asked for when the fetch reaches the last word of the line (one cycle earlier "
+        "when it holds two compressed instructions), and a jump taken while the next line is "
+        "on its way waits for it and asks for its target again."
     ))
     fetch_width: int = cfg_field(default=0, dump=True, desc=(
         "Bytes the core gets from its instruction cache per fetch, when narrower than the "

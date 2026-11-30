@@ -127,6 +127,13 @@ private:
     iss_opcode_t ahead_insn_opcode = 0;
 #endif
 
+    // Config field ``fetch_line_buffer``
+    bool line_buffer = false;
+    // The previous instruction is a compressed one, right before this one
+    bool fetch_after_compressed = false;
+    // The line fetched ahead is asked for with the last instruction of the line
+    bool ahead_late = false;
+
     // Config field ``fetch_split_jump_stall``: an instruction split over two
     // lines pays one more cycle when it is reached by a jump (the core empties
     // its fetch buffer and asks for both lines again), or when its first line

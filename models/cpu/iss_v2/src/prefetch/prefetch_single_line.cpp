@@ -44,6 +44,10 @@ void PrefetchSingleLine::reset(bool active)
         this->fetch_denied = false;
         this->lookahead = this->iss.cfg.fetch_lookahead;
         this->split_jump_stall = this->iss.cfg.fetch_split_jump_stall;
+        this->line_buffer = this->iss.cfg.fetch_line_buffer && this->lookahead &&
+            this->split_jump_stall;
+        this->fetch_after_compressed = false;
+        this->ahead_late = false;
         this->fetch_width = this->iss.cfg.fetch_width > 0 &&
             this->iss.cfg.fetch_width < CONFIG_GVSOC_ISS_PREFETCH_SIZE ?
             this->iss.cfg.fetch_width : 0;
@@ -255,6 +259,9 @@ void PrefetchSingleLine::fetch_ahead(iss_addr_t insn_addr, iss_opcode_t opcode, 
     this->ahead_insn_opcode = opcode;
     int err = this->send_fetch_req(this->buffer_start_addr, this->data,
         CONFIG_GVSOC_ISS_PREFETCH_SIZE, false, 1);
+    // The line buffer asked for it one cycle ago if the last word holds two
+    // compressed instructions, now otherwise
+    this->ahead_late = !this->fetch_after_compressed || (opcode & 0x3) == 0x3;
     if (err == -1)
     {
         // Still on its way: whatever is fetched next waits for it.
@@ -442,9 +449,23 @@ void PrefetchSingleLine::fetch_response(vp::Block *__this, vp::IoReq *req)
         if (_this->lookahead_waiting)
         {
             _this->lookahead_waiting = false;
+            if (unlikely(_this->line_buffer))
+            {
+                // The line goes through the line buffer. A jump taken
+                // meanwhile asks for its target again.
+                _this->iss.exec.stall_cycles_inc(1 + (_this->ahead_late ? 1 : 0) +
+                    (_this->fetch_jumped ? 2 : 0));
+            }
             _this->iss.exec.retain_dec();
         }
         return vp::IO_RESP_ACCEPTED;
+    }
+#endif
+
+#ifdef CONFIG_GVSOC_ISS_LSU_V2
+    if (unlikely(_this->line_buffer))
+    {
+        _this->iss.exec.stall_cycles_inc(1);
     }
 #endif
 
@@ -489,6 +510,8 @@ bool PrefetchSingleLine::fetch(iss_reg_t addr)
         iss_insn_t *prev = this->cur_fetch_insn;
         this->fetch_jumped = prev == NULL ||
             addr != prev->addr + ((prev->opcode & 0x3) == 0x3 ? 4 : 2);
+        this->fetch_after_compressed = prev != NULL && addr == prev->addr + 2 &&
+            (prev->opcode & 0x3) != 0x3;
         this->cur_fetch_insn = insn;
     }
 

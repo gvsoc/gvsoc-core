@@ -239,6 +239,10 @@ int IrqExternal::check()
             this->irq_ack_itf.sync(req_irq);
 
             this->iss.timing.stall_insn_dependency_account(4);
+            if (this->iss.cfg.irq_entry_stall > 0)
+            {
+                this->iss.exec.stall_cycles_inc(this->iss.cfg.irq_entry_stall);
+            }
 
             return 1;
         }

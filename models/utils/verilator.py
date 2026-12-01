@@ -77,16 +77,24 @@ def gvsoc_svsim_plugin():
 
 
 def gvsoc_svsim_setup(board, design, who, build_hint):
-    """Make a :class:`VerilatorBoard` run ``design`` (a directory compiled by
-    gvsoc-elab) on the gvsoc_svsim plugin, unless its ``design`` parameter
-    names another one. ``who`` prefixes the errors, ``build_hint`` says how
-    to compile the design."""
+    """Make a :class:`VerilatorBoard` run ``design``: a directory compiled by
+    gvsoc-elab, on the gvsoc_svsim plugin, or a library (.so) compiled by
+    hdlsim2-build --plugin, which is the design and its simulator, unless its
+    ``design`` parameter names another one. ``who`` prefixes the errors,
+    ``build_hint`` says how to compile the design."""
+    design = board.get_parameter('design') or design
+    if design is not None and design.endswith('.so'):
+        if not os.path.exists(design):
+            raise RuntimeError(f'{who}: no compiled design at {design}; build it with: {build_hint}')
+        board.set_parameter('plugin_path', os.path.abspath(design))
+        # Not read: the library is the design
+        board.set_parameter('design', os.path.dirname(os.path.abspath(design)))
+        return
     plugin = gvsoc_svsim_plugin()
     if plugin is None or not os.path.exists(plugin):
         raise RuntimeError(
             f'{who}: gvsoc_svsim plugin not found (set GVSOC_SVSIM_PLUGIN, or install the SDK '
             'with gvsoc_svsim: <install>/lib/libgvsoc_elab.so)')
-    design = board.get_parameter('design') or design
     if design is None:
         raise RuntimeError(f'{who}: no gvsoc_svsim design ({build_hint})')
     if not os.path.isdir(design):

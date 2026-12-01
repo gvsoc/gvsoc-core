@@ -13,7 +13,8 @@
 #
 # With --rtl-design <dir>, the design compiled by gvsoc-elab in <dir> runs
 # on the gvsoc_svsim plugin (--rtl-plugin defaults to it); with --gui, all
-# its signals are shown.
+# its signals are shown. <dir> may be a library compiled by hdlsim2-build
+# --plugin, which is the design and its simulator.
 #
 # Verilator designs typically build two .so flavours:
 #   .../obj_dir_plugin/<name>.so                --trace-fst, normal runs

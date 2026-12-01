@@ -22,24 +22,21 @@ inline iss_reg_t Hwloop::check(iss_reg_t pc, iss_reg_t next_pc)
     // Fast path: no loop is active, return the natural next PC.
     if (this->active == 0) return next_pc;
 
-    // Loop 0 has higher priority than loop 1: if both end at the same
-    // PC and both want to iterate, loop 0 wins this cycle. Loop 1 will
-    // be checked again next time PC reaches the shared end.
-    iss_reg_t target = next_pc;
+    // Loop 0 has higher priority than loop 1: when both end at the same PC,
+    // the first one which iterates wins and the counters of the others are
+    // left untouched, as in the RTL. A loop on its last iteration leaves the
+    // jump to the next one.
     for (int i = 0; i < CONFIG_GVSOC_ISS_NB_HWLOOP; i++)
     {
         if ((this->active & (1u << i)) && this->end_pc[i] == pc)
         {
             this->count[i]--;
-            if (this->count[i] == 0)
+            if (this->count[i] != 0)
             {
-                this->active &= ~(1u << i);
+                return this->start_pc[i];
             }
-            else if (target == next_pc)
-            {
-                target = this->start_pc[i];
-            }
+            this->active &= ~(1u << i);
         }
     }
-    return target;
+    return next_pc;
 }

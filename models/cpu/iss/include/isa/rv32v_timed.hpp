@@ -2636,6 +2636,61 @@ static inline iss_reg_t vmfne_vf_exec(Iss *iss, iss_insn_t *insn, iss_reg_t pc)
     return iss_insn_next(iss, insn, pc);
 }
 
+// Integer compares into a mask register: bit i of vd is the result for
+// element i, vd is compared to vs2 (the first operand), vs1, rs1 or the
+// immediate being the second one
+#define VMS_CMP(name, signed_op, expr)                                                   \
+static inline bool name##_cmp(uint64_t a, uint64_t b, unsigned int sewb)                \
+{                                                                                         \
+    uint64_t mask = sewb == 8 ? ~(uint64_t)0 : (((uint64_t)1 << (sewb * 8)) - 1);       \
+    int64_t sa = get_signed_value(a & mask, sewb * 8);                                    \
+    int64_t sb = get_signed_value(b & mask, sewb * 8);                                    \
+    uint64_t ua = a & mask, ub = b & mask;                                                \
+    (void)sa; (void)sb; (void)ua; (void)ub;                                               \
+    return expr;                                                                          \
+}                                                                                         \
+static inline void name##_set(Iss *iss, iss_insn_t *insn, uint64_t in0, bool is_vv)       \
+{                                                                                         \
+    unsigned int sewb = iss->vector.sewb;                                                 \
+    unsigned int lmul = iss->vector.lmul;                                                 \
+    for (unsigned int i=VSTART; i<VEND; i++)                                              \
+    {                                                                                     \
+        if (velem_is_active(iss, i, UIM_GET(0)))                                          \
+        {                                                                                 \
+            uint64_t b = is_vv ? velem_get_value(iss, REG_IN(0), i, sewb, lmul) : in0;    \
+            uint64_t a = velem_get_value(iss, REG_IN(1), i, sewb, lmul);                  \
+            if (name##_cmp(a, b, sewb))                                                   \
+                iss->vector.vregs[REG_OUT(0)][i/8] |=  (uint8_t)(1 << (i%8));             \
+            else                                                                          \
+                iss->vector.vregs[REG_OUT(0)][i/8] &= ~(uint8_t)(1 << (i%8));             \
+        }                                                                                 \
+    }                                                                                     \
+}                                                                                         \
+static inline iss_reg_t name##_vv_exec(Iss *iss, iss_insn_t *insn, iss_reg_t pc)        \
+{                                                                                         \
+    name##_set(iss, insn, 0, true);                                                       \
+    return iss_insn_next(iss, insn, pc);                                                  \
+}                                                                                         \
+static inline iss_reg_t name##_vx_exec(Iss *iss, iss_insn_t *insn, iss_reg_t pc)        \
+{                                                                                         \
+    name##_set(iss, insn, RVV_REG_GET(0), false);                                         \
+    return iss_insn_next(iss, insn, pc);                                                  \
+}                                                                                         \
+static inline iss_reg_t name##_vi_exec(Iss *iss, iss_insn_t *insn, iss_reg_t pc)        \
+{                                                                                         \
+    name##_set(iss, insn, (uint64_t)(int64_t)SIM_GET(0), false);                          \
+    return iss_insn_next(iss, insn, pc);                                                  \
+}
+
+VMS_CMP(vmseq, 0, ua == ub)
+VMS_CMP(vmsne, 0, ua != ub)
+VMS_CMP(vmsltu, 0, ua < ub)
+VMS_CMP(vmslt, 1, sa < sb)
+VMS_CMP(vmsleu, 0, ua <= ub)
+VMS_CMP(vmsle, 1, sa <= sb)
+VMS_CMP(vmsgtu, 0, ua > ub)
+VMS_CMP(vmsgt, 1, sa > sb)
+
 static inline iss_reg_t vmfle_vv_exec(Iss *iss, iss_insn_t *insn, iss_reg_t pc)
 {
     unsigned int sewb = iss->vector.sewb;

@@ -49,6 +49,10 @@ public:
 
     Vu vu;
 
+    // Called when a unit-stride vector load starts: where its data goes
+    // instead of the vector register file, NULL for the register file
+    inline uint8_t *vload_dest(int elem_size, uint64_t size) { return NULL; }
+
 private:
 
     Iss &iss;

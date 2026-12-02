@@ -174,6 +174,10 @@ class RiscvConfig(Config):
         "half, so the next instruction starts one cycle later (RI5CY: the second access of a "
         "misaligned store is issued from EX while the next instruction waits in ID)."
     ))
+    csr_unknown_zero: bool = cfg_field(default=False, dump=True, desc=(
+        "A CSR the core does not have reads as 0 and ignores writes, as on "
+        "Snitch, instead of a warning."
+    ))
     mtvec_writable: bool = cfg_field(default=True, dump=True, desc=(
         "False if software writes to mtvec are ignored, mtvec staying on the 256-byte page of "
         "the boot address (RI5CY built without PULP_SECURE)."

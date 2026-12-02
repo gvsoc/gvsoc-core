@@ -1155,7 +1155,12 @@ bool iss_csr_read(Iss *iss, iss_insn_t *insn, iss_reg_t reg, iss_reg_t *value)
         }
 #endif
 
-        if (status)
+        if (status && iss->cfg.csr_unknown_zero)
+        {
+            value = 0;
+            status = false;
+        }
+        else if (status)
         {
             iss->csr.trace.force_warning("Accessing unsupported CSR (id: 0x%x, name: %s)\n", reg, iss_csr_name(iss, reg));
 #if 0
@@ -1269,6 +1274,11 @@ bool iss_csr_write(Iss *iss, iss_insn_t *insn, iss_reg_t reg, iss_reg_t value)
     if (reg >= CSR_HWLOOP0_START && reg <= CSR_HWLOOP1_COUNTER)
         return hwloop_write(iss, reg - CSR_HWLOOP0_START, value);
 #endif
+
+    if (iss->cfg.csr_unknown_zero)
+    {
+        return false;
+    }
 
     iss->csr.trace.force_warning("Accessing unsupported CSR (id: 0x%x, name: %s)\n", reg, iss_csr_name(iss, reg));
 #if 0

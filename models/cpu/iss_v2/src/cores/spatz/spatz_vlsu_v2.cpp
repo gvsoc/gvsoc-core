@@ -273,6 +273,15 @@ void VuLsu::handle_access(iss_insn_t *insn, bool is_write, int reg, bool do_stri
     this->reg_indexed = reg_indexed;
     this->pending_elem = 0;
 
+    if (!is_write && !do_stride && reg_indexed == -1)
+    {
+        uint8_t *dest = this->vu.iss.arch.vload_dest(elem_size, this->pending_size);
+        if (dest != NULL)
+        {
+            this->pending_velem = dest;
+        }
+    }
+
     // Masked access: v0 selects which elements take part. On RTL this never
     // changes the request stream -- spatz_vlsu.sv issues a request for every
     // element position and applies v0 as a byte strobe on stores

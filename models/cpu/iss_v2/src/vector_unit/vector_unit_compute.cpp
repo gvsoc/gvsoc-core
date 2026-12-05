@@ -41,6 +41,7 @@ void VuCompute::reset(bool active)
         this->last_unit_class = -1;
         this->unit_busy_until[0] = 0;
         this->unit_busy_until[1] = 0;
+        this->next_chunk_cycle = 0;
         this->switch_charged = nullptr;
     }
 }
@@ -93,7 +94,8 @@ void VuCompute::fsm_handler(vp::Block *__this, vp::ClockEvent *event)
     // Take the first one from the queue and see if its timestamp has passed. This was set during
     // enqueue to make sure the instruction starts at best the cycle after.
     if (_this->insns.size() != 0 &&
-        _this->insns.front()->timestamp <= _this->vu.iss.clock.get_cycles())
+        _this->insns.front()->timestamp <= _this->vu.iss.clock.get_cycles() &&
+        _this->next_chunk_cycle <= _this->vu.iss.clock.get_cycles())
     {
         PendingInsn *pending_insn = _this->insns.front();
         iss_insn_t *insn = _this->vu.iss.exec.get_insn(pending_insn->entry);
@@ -169,10 +171,20 @@ void VuCompute::fsm_handler(vp::Block *__this, vp::ClockEvent *event)
             _this->vu.current_insn_reg_2 = pending_insn->reg_2;
 
             _this->vu.insn_latency = 0;
+            _this->vu.insn_passes = 1;
+            _this->vu.insn_extra_latency = 0;
             _this->vu.exec_insn_chunk(insn, pending_insn, _this->vstart, _this->vend, nb_elem_per_cycle);
             if (_this->vu.insn_latency > 0)
             {
                 pending_insn->timestamp = _this->vu.iss.clock.get_cycles() + _this->vu.insn_latency - 1;
+            }
+            // A chunk needing several passes occupies the unit as many
+            // cycles, its result comes out at the last one
+            int64_t chunk_end = _this->vu.iss.clock.get_cycles() + _this->vu.insn_passes - 1;
+            _this->next_chunk_cycle = chunk_end + 1;
+            if (pending_insn->nb_bytes_done == 0)
+            {
+                pending_insn->pipeline_latency += _this->vu.insn_extra_latency;
             }
 
             _this->vstart += nb_elem_per_cycle;
@@ -192,9 +204,11 @@ void VuCompute::fsm_handler(vp::Block *__this, vp::ClockEvent *event)
                 // the chaining gate through pipeline_latency,
                 // commit_done_cycle and chain_release_cycle.
                 _this->insns.pop();
-                pending_insn->commit_done_cycle = _this->vu.iss.clock.get_cycles();
-                pending_insn->timestamp = _this->vu.iss.clock.get_cycles() +
-                    insn->latency + 1;
+                pending_insn->commit_done_cycle = chunk_end;
+                // The extra latency of the instruction delays its results,
+                // so also the release of its scoreboard entry
+                pending_insn->timestamp = chunk_end + insn->latency + 1 +
+                    _this->vu.insn_extra_latency;
                 // The unit keeps draining its pipeline after the last word
                 // entered, which gates datapath switches
                 _this->unit_busy_until[unit_class] = pending_insn->commit_done_cycle +

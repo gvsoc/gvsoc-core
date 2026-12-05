@@ -139,6 +139,9 @@ private:
     // instruction. A datapath switch must wait for the departing unit to
     // drain before the incoming instruction can start.
     int64_t unit_busy_until[2];
+    // Cycle at which the unit can take the next chunk, after a chunk which
+    // needed several passes
+    int64_t next_chunk_cycle;
     // Instruction already charged with the switch drain, so that it is
     // applied only once
     PendingInsn *switch_charged;
@@ -831,6 +834,14 @@ public:
     vp::Trace trace;
     uint64_t saved_value;
     void insn_handle_reduction();
+    // Set by the handler of a computational instruction for the chunk it
+    // executes, reset before each chunk: the number of passes through the
+    // unit the chunk needs (1 by default, n makes the chunk take n cycles),
+    // and the cycles the instruction adds to its latency, seen by its
+    // dependent instructions. For an instruction whose cost depends on
+    // a mode of the core.
+    int insn_passes;
+    int insn_extra_latency;
 
 private:
     void insn_commit(PendingInsn *pending_insn);

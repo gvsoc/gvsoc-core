@@ -81,8 +81,8 @@ struct LsuReqEntry
     // dependent instruction has the load-use delay of an unheld access.
     bool holds_latency;
 
-    // True for an access returning data (load or atomic), which counts
-    // against CONFIG_GVSOC_ISS_LSU_NB_OUTSTANDING_LOADS
+    // True for an access returning data to an integer register (load or
+    // atomic), which counts against CONFIG_GVSOC_ISS_LSU_NB_OUTSTANDING_LOADS
     bool is_load;
 
 #ifdef CONFIG_GVSOC_ISS_LSU_IN_ORDER
@@ -292,7 +292,7 @@ protected:
     vp::Signal<bool>       log_is_write;
 
     int nb_pending_accesses;
-    // Loads and atomics in flight, at most CONFIG_GVSOC_ISS_LSU_NB_OUTSTANDING_LOADS
+    // Integer loads and atomics in flight, at most CONFIG_GVSOC_ISS_LSU_NB_OUTSTANDING_LOADS
     // of the CONFIG_GVSOC_ISS_LSU_NB_OUTSTANDING accesses
     int nb_pending_loads;
 

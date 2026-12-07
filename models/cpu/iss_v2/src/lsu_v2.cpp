@@ -471,9 +471,14 @@ bool LsuV2::data_req_aligned(iss_insn_t *insn, iss_addr_t addr, int size,
     this->trace.msg("Data request (addr: 0x%lx, size: 0x%x, opcode: %d)\n",
                      addr, size, opcode);
     this->granted_entry = NULL;
-    // Anything but a store returns data, and only a limited number of them can
-    // be in flight among the accesses (a load queue, as on Snitch)
-    bool is_load = opcode != vp::IoReqOpcode::WRITE;
+    // Anything but a store returns data, and only a limited number of those
+    // to an integer register can be in flight among the accesses (the integer
+    // load queue of Snitch, NumIntOutstandingLoads): FP loads, which its FPU
+    // sequencer issues on a queue of its own, take any free access. A load to
+    // x0 (ISS_DUMMY_REG, past the FP registers), such as a barrier, is an
+    // integer one.
+    bool is_load = opcode != vp::IoReqOpcode::WRITE &&
+        (reg == ISS_DUMMY_REG || !this->iss.regfile.is_freg(reg));
     if (CONFIG_GVSOC_ISS_LSU_NB_OUTSTANDING_LOADS < CONFIG_GVSOC_ISS_LSU_NB_OUTSTANDING &&
         is_load && this->nb_pending_loads == CONFIG_GVSOC_ISS_LSU_NB_OUTSTANDING_LOADS)
     {

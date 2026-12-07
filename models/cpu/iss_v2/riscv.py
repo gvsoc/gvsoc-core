@@ -207,8 +207,9 @@ class LsuV2(IssModule):
         # Responses retire in issue order, a response coming back before an
         # older one waits for it
         self.in_order = in_order
-        # Loads and atomics in flight among the nb_outstanding accesses, all
-        # of them by default. Stores fill the rest.
+        # Loads and atomics to an integer register in flight among the
+        # nb_outstanding accesses, all of them by default. Stores and FP loads
+        # fill the rest.
         self.nb_outstanding_loads = nb_outstanding if nb_outstanding_loads is None \
             else nb_outstanding_loads
         # Width in bytes of the data port. An access crossing a port-word

@@ -163,6 +163,9 @@ public:
     Iss &iss;
 
     vp::Trace trace;
+    // One line per read of mcycle (or cycle), the time of the region markers of the Snitch
+    // kernels (snrt_mcycle): enabled with --trace=mcycle
+    vp::Trace trace_mcycle;
 
     Cycle cycle;
     CsrReg time;

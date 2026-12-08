@@ -118,6 +118,7 @@ Csr::Csr(Iss &iss)
 
 
     iss.traces.new_trace("csr", &this->trace, vp::DEBUG);
+    iss.traces.new_trace("mcycle", &this->trace_mcycle, vp::DEBUG);
 
     this->iss.new_master_port("time", &this->time_itf, (vp::Block *)this);
 
@@ -189,6 +190,8 @@ bool Csr::mcycle_access(iss_insn_t *insn, bool is_write, iss_reg_t &value)
     if (!is_write)
     {
         value = this->iss.clock.get_cycles();
+        this->trace_mcycle.msg(vp::Trace::LEVEL_DEBUG, "[mcycle] hart %d cycle %lld\n",
+            this->iss.cfg.hart_id, (long long)value);
     }
     return false;
 }

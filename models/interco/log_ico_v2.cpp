@@ -105,6 +105,10 @@ struct BankState
     uint64_t pending_mask = 0;
     // Next round-robin scan start (in [0, nb_masters)).
     int rr_next = 0;
+    // nb_masters_ch0: channel flipped on every grant, and the grant counter of
+    // each channel.
+    bool ch_flag = false;
+    int ch_counter[2] = {0, 0};
     // multicast_width: address of the pending request of each input.
     std::vector<uint64_t> pending_addr;
     // GUI trace: the address of the access currently served by this bank.
@@ -145,6 +149,9 @@ private:
     // Find the first set bit at or after `rr_next` in a `nb`-wide mask,
     // wrapping. Returns the bit index in [0, nb); precondition: mask != 0.
     int       pick_winner   (uint64_t mask, int rr_next, int nb) const;
+    // nb_masters_ch0: election of the two-channel logint_xbar, updating the
+    // bank's channel flag and counters.
+    int       pick_winner_2ch(BankState *bank, uint64_t mask);
 
     int slave_bits = 0;
     std::vector<std::unique_ptr<InputState>> inputs;
@@ -216,6 +223,9 @@ LogIco::LogIco(vp::ComponentConf &config)
 
     vp_assert_always(nb_masters > 0 && nb_masters <= 64, &this->trace,
         "nb_masters must be in (0, 64], got %d\n", nb_masters);
+    vp_assert_always(this->cfg.nb_masters_ch0 >= 0 && this->cfg.nb_masters_ch0 < nb_masters,
+        &this->trace, "nb_masters_ch0 must be in [0, nb_masters), got %d\n",
+        (int)this->cfg.nb_masters_ch0);
 
     this->banks.reserve(nb_slaves);
     for (int i = 0; i < nb_slaves; i++)
@@ -253,6 +263,8 @@ void LogIco::reset(bool active)
         {
             b->pending_mask = 0;
             b->rr_next = 0;
+            b->ch_flag = false;
+            b->ch_counter[0] = b->ch_counter[1] = 0;
         }
     }
 }
@@ -289,6 +301,55 @@ uint64_t LogIco::decode_offset(uint64_t offset) const
     uint64_t iw_mask  = (iw == 0) ? 0 : ((((uint64_t)1) << iw) - 1);
     uint64_t hi_shift = (uint64_t)this->slave_bits + iw;
     return ((offset >> hi_shift) << iw) | (offset & iw_mask);
+}
+
+int LogIco::pick_winner_2ch(BankState *bank, uint64_t mask)
+{
+    // RTL logint_RequestBlock2CH: an arbitration tree per channel
+    // (logint_ArbitrationTree, its node choices from logint_RR_Flag_Req), then
+    // logint_MUX2_REQ between the two channels.
+    int n[2];
+    n[0] = (int)this->cfg.nb_masters_ch0;
+    n[1] = (int)this->cfg.nb_masters - n[0];
+    uint64_t ch_mask[2];
+    ch_mask[0] = mask & ((1ULL << n[0]) - 1);
+    ch_mask[1] = (mask >> n[0]) & (n[1] == 64 ? ~0ULL : ((1ULL << n[1]) - 1));
+
+    // Both channels requesting: the flag picks channel 1 when set.
+    int ch;
+    if (ch_mask[0] && ch_mask[1])
+        ch = bank->ch_flag ? 1 : 0;
+    else
+        ch = ch_mask[0] ? 0 : 1;
+
+    // Tree over the inputs of the channel, padded to a power of two. At each
+    // node where both halves request, the counter bit of the level (most
+    // significant at the root) picks the upper half.
+    uint64_t m = ch_mask[ch];
+    int levels = ceil_log2_u((unsigned int)n[ch]);
+    int counter = bank->ch_counter[ch];
+    int lo = 0;
+    for (int bit = levels - 1; bit >= 0; bit--)
+    {
+        int half = 1 << bit;
+        uint64_t lower = (m >> lo) & ((1ULL << half) - 1);
+        uint64_t upper = (m >> (lo + half)) & ((1ULL << half) - 1);
+        if (lower && upper)
+        {
+            if ((counter >> bit) & 1) lo += half;
+        }
+        else if (upper)
+        {
+            lo += half;
+        }
+    }
+
+    // The flag flips on every grant of the bank, the counter of the channel
+    // on every grant of the channel, wrapping after its last input.
+    bank->ch_flag = !bank->ch_flag;
+    bank->ch_counter[ch] = counter < n[ch] - 1 ? counter + 1 : 0;
+
+    return ch * n[0] + lo;
 }
 
 int LogIco::pick_winner(uint64_t mask, int rr_next, int nb) const
@@ -429,9 +490,17 @@ void LogIco::fsm_handler(vp::Block *__this, vp::ClockEvent *event)
             }
         }
 
-        int winner = _this->pick_winner(candidates, bank->rr_next, nb);
+        int winner;
+        if (_this->cfg.nb_masters_ch0 > 0)
+        {
+            winner = _this->pick_winner_2ch(bank.get(), candidates);
+        }
+        else
+        {
+            winner = _this->pick_winner(candidates, bank->rr_next, nb);
+            bank->rr_next = (winner + 1) % nb;
+        }
         bank->pending_mask &= ~(1ULL << winner);
-        bank->rr_next = (winner + 1) % nb;
 
         _this->trace.msg(vp::Trace::LEVEL_DEBUG,
             "Round-robin pick (bank: %d, winner: %d, remaining_mask: 0x%llx)\n",

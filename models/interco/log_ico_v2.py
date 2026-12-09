@@ -40,6 +40,16 @@ class LogIcoConfig(Config):
         port presenting one request per cycle. Needed when an input merges
         several masters (a router in front of it) whose requests would
         otherwise be served in the same cycle on different banks.
+    nb_masters_ch0 : int
+        Arbitration of the PULP ``logint_xbar`` request block with two channels
+        (0: plain round-robin). Inputs ``[0, nb_masters_ch0)`` are channel 0,
+        the others channel 1. When both channels request a bank, the bank takes
+        channel 0 or 1 according to a flag it flips on every grant. In a
+        channel, a binary tree over the inputs (padded to a power of two)
+        elects: at each node where both halves request, the bit of the
+        channel's grant counter for that level (most significant at the root)
+        picks the upper half. The counter steps on each grant of the channel
+        and wraps after the number of inputs of the channel minus one.
     multicast_width : int
         Multicast of a bank grant (0: none). When a bank grants an input,
         every other input waiting on the same bank for the same
@@ -63,6 +73,12 @@ class LogIcoConfig(Config):
     multicast_width: int = cfg_field(default=0, dump=True, desc=(
         "Serve with the winner of a bank every input waiting on it for the same "
         "1 << multicast_width byte block (0: no multicast)"
+    ))
+    nb_masters_ch0: int = cfg_field(default=0, dump=True, desc=(
+        "Arbitration of the PULP logint_xbar with two channels (0: plain round-robin). "
+        "The inputs below this index are channel 0, the others channel 1. Each bank "
+        "alternates between the channels on every grant, and elects in a channel with a "
+        "binary tree whose node choices come from a counter of the grants of the channel"
     ))
 
 

@@ -1561,15 +1561,17 @@ static inline int64_t double_to_long(Iss *s, double dbl_i)
 {
     double dbl = nearbyint(dbl_i);
 
-    if (dbl != dbl_i)
-    {
-        set_fflags(s, 1ULL << 0);
-    }
-
     if (dbl < 2.0 * (INT64_MAX / 2 + 1))
     {                               // NO OVERFLOW
         if (ceil(dbl) >= INT64_MIN) // NO UNDERFLOW
+        {
+            // NX only for a valid conversion: NaN and out of range values raise NV alone.
+            if (dbl != dbl_i)
+            {
+                set_fflags(s, 1ULL << 0);
+            }
             return (int64_t)dbl;
+        }
         else // UNDERFLOW
         {
             set_fflags(s, 1ULL << 4);
@@ -1588,15 +1590,17 @@ static inline uint64_t double_to_ulong(Iss *s, double dbl_i)
 {
     double dbl = nearbyint(dbl_i);
 
-    if (dbl != dbl_i)
-    {
-        set_fflags(s, 1ULL << 0);
-    }
-
     if (dbl < 2.0 * (UINT64_MAX / 2 + 1))
     {                       // NO OVERFLOW
         if (ceil(dbl) >= 0) // NO UNDERFLOW
+        {
+            // NX only for a valid conversion: NaN and out of range values raise NV alone.
+            if (dbl != dbl_i)
+            {
+                set_fflags(s, 1ULL << 0);
+            }
             return (uint64_t)dbl;
+        }
         else // UNDERFLOW
         {
             set_fflags(s, 1ULL << 4);
@@ -2090,18 +2094,73 @@ static inline unsigned long int lib_flexfloat_cvt_ff_wu_round(Iss *s, int64_t a,
 
 static inline int64_t lib_flexfloat_cvt_l_ff_round(Iss *s, unsigned long int a, uint8_t e, uint8_t m, unsigned long int round)
 {
-    int old = setFFRoundingMode(s, round);
+    if (round == 7)
+        round = s->csr.fcsr.frm;  // dyn is resolved here for the RMM test below
+    int old = setFFRoundingMode(s, round == 4 ? 2 : round);
     FF_INIT_1(a, e, m)
-    int64_t result_long = double_to_long(s, ff_a.value);
+    int64_t result_long;
+    if (round == 4 && ff_a.value == ff_a.value /* !NaN */)
+    {
+        // RMM, as in lib_flexfloat_cvt_w_ff_round: trunc(|x| + 0.5) with the sign
+        // of x, the host in RDN so that the sum cannot round up.
+        bool neg = ff_a.value < 0;
+        double t = trunc((neg ? -ff_a.value : ff_a.value) + 0.5);
+        // int64 goes from -2^63 to 2^63 - 1
+        if (t > 9223372036854775808.0 || (!neg && t == 9223372036854775808.0))
+        {
+            set_fflags(s, 1ULL << 4);  /* invalid only */
+            result_long = neg ? INT64_MIN : INT64_MAX;
+        }
+        else
+        {
+            double rounded = neg ? -t : t;
+            result_long = (int64_t)rounded;
+            if (rounded != ff_a.value)
+                set_fflags(s, 1ULL << 0);  /* inexact */
+        }
+    }
+    else
+    {
+        result_long = double_to_long(s, ff_a.value);
+    }
     restoreFFRoundingMode(old);
     return result_long;
 }
 
 static inline uint64_t lib_flexfloat_cvt_lu_ff_round(Iss *s, unsigned long int a, uint8_t e, uint8_t m, unsigned long int round)
 {
-    int old = setFFRoundingMode(s, round);
+    if (round == 7)
+        round = s->csr.fcsr.frm;  // dyn is resolved here for the RMM test below
+    int old = setFFRoundingMode(s, round == 4 ? 2 : round);
     FF_INIT_1(a, e, m)
-    uint64_t result_ulong = double_to_ulong(s, ff_a.value);
+    uint64_t result_ulong;
+    if (round == 4 && ff_a.value == ff_a.value /* !NaN */)
+    {
+        // RMM, as in lib_flexfloat_cvt_wu_ff_round. A negative x that rounds to a
+        // nonzero value is out of range: 0 with NV alone.
+        double v = ff_a.value;
+        double t = trunc((v < 0 ? -v : v) + 0.5);
+        if (v < 0 && t > 0)
+        {
+            set_fflags(s, 1ULL << 4);  /* invalid only */
+            result_ulong = 0;
+        }
+        else if (v >= 0 && t >= 18446744073709551616.0)  // 2^64
+        {
+            set_fflags(s, 1ULL << 4);  /* invalid only */
+            result_ulong = UINT64_MAX;
+        }
+        else
+        {
+            result_ulong = v < 0 ? 0 : (uint64_t)t;
+            if ((v < 0 ? 0.0 : t) != v)
+                set_fflags(s, 1ULL << 0);  /* inexact */
+        }
+    }
+    else
+    {
+        result_ulong = double_to_ulong(s, ff_a.value);
+    }
     restoreFFRoundingMode(old);
     return result_ulong;
 }

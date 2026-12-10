@@ -150,7 +150,9 @@ vp::IoReqStatus Fifo::input_req(vp::Block *__this, vp::IoReq *req)
 
     // Kick the pump if it is idle. If the downstream side is busy, req_done
     // re-arms the pump for this one when it frees.
-    _this->check_pump(_this->cfg.latency >= 1 ? _this->cfg.latency : 1);
+    // With no latency, the request goes downstream later in this cycle (a
+    // buffer with a combinational path, the response registered or not)
+    _this->check_pump(_this->cfg.latency);
 
     return vp::IO_REQ_GRANTED;
 }

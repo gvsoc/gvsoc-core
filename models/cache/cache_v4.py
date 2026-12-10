@@ -94,6 +94,33 @@ class CacheConfig(Config):
         "modulo this number, and each bank can have max_refills refills in flight. "
         "For a cache made of several banks with a refill table of their own."
     ))
+    bank_pipeline: bool = cfg_field(default=False, dump=True, desc=(
+        "With max_refills > 1, each bank of the refill table is also a single "
+        "pipeline taking one request per cycle, which stops taking any while it "
+        "handles a miss (until it sends the refill, bank_refill_delay), writes a "
+        "refill coming back (bank_refill_cycles), waits for a line which is already being refilled "
+        "(until the line is there, then bank_wait_cycles) or finds its refill table "
+        "full (until a refill of the bank completes): the PULP shared instruction "
+        "cache controller. False (default): the cache serves any number of requests "
+        "per cycle and only misses which find no room for their refill wait."
+    ))
+    bank_refill_delay: int = cfg_field(default=2, dump=True, desc=(
+        "With bank_pipeline, cycles from a miss to the refill its bank sends, the "
+        "bank taking its next request the cycle after"
+    ))
+    bank_refill_cycles: int = cfg_field(default=2, dump=True, desc=(
+        "With bank_pipeline, cycles a refill coming back keeps its bank from taking "
+        "requests, and delays a refill it has not sent yet"
+    ))
+    bank_wait_cycles: int = cfg_field(default=3, dump=True, desc=(
+        "With bank_pipeline, cycles from the refill a miss waits for to the next "
+        "request its bank takes"
+    ))
+    bank_queued_latency: int = cfg_field(default=0, dump=True, desc=(
+        "With bank_pipeline, latency added to the answer of a hit which waited for "
+        "its bank: the one the master adds to an answer given right away, since it "
+        "adds nothing to a later one"
+    ))
     refill_free_way_first: bool = cfg_field(default=False, dump=True, desc=(
         "True if a refill goes to a free way of the set when there is one, and only "
         "evicts a pseudo-random way once every way is valid (the PULP caches). False "
@@ -181,6 +208,13 @@ class Cache(Component):
       complete. The way a refill goes to is invalidated when the refill
       starts. This is the behaviour of a cache shared by several
       masters, like the PULP shared instruction cache.
+    - **Bank pipelines** (:attr:`CacheConfig.bank_pipeline`, with several
+      refills in flight): each bank also takes one request per cycle and
+      stops taking any for a few cycles on a miss or a refill coming
+      back, until the line is there on a miss on a line being refilled,
+      and until a refill completes when its table is full, as the PULP
+      shared instruction cache controller. The requests a bank cannot
+      take are queued per bank, granted, and served in order.
     - **Bypass** (cache disabled): the CPU request is forwarded verbatim
       through ``REFILL`` after the address is rewritten by
       :attr:`CacheConfig.refill_shift` / :attr:`CacheConfig.refill_offset`.
@@ -333,6 +367,13 @@ class Cache(Component):
         is split between: a line belongs to the bank given by its line
         address modulo this number, and each bank can have
         ``max_refills`` refills in flight. Default: ``1``.
+
+    ``bank_pipeline``
+        With ``max_refills`` above 1, each bank is a pipeline which takes
+        one request per cycle and stalls on misses and refills, see *Bank
+        pipelines* above; ``bank_refill_delay``, ``bank_refill_cycles``,
+        ``bank_wait_cycles`` and ``bank_queued_latency`` give its timing.
+        Default: ``False``.
 
     Parameters
     ----------

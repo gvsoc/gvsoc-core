@@ -48,6 +48,24 @@
  *     requests are served while its data comes in
  * With max_refills = 1 the cache behaves as described above: everything waits
  * behind the refill in flight.
+ *
+ * Bank pipelines (cfg.bank_pipeline, with max_refills > 1), as in the PULP
+ * shared instruction cache, whose banks each have a controller with a 2-stage
+ * pipeline (grant and tag read, then hit or miss):
+ *   - a bank takes one request per cycle
+ *   - a miss stops it until it has sent the refill, cfg.bank_refill_delay
+ *     cycles after the miss, and takes the next request the cycle after
+ *   - a refill coming back stops it cfg.bank_refill_cycles (the response and
+ *     the write of the line), and delays by as much a refill the bank has
+ *     not sent yet
+ *   - a miss on a line which is already being refilled stops it until that
+ *     line is there, then cfg.bank_wait_cycles
+ *   - a miss finding the refill table of the bank full stops it until one of
+ *     its refills completes
+ * The requests a bank cannot take are queued in that bank, granted, and
+ * served in order; a hit served from the queue is answered
+ * cfg.bank_queued_latency cycles later, the latency the master adds to a hit
+ * answered right away.
  */
 
 #include <bit>
@@ -57,6 +75,7 @@
 #include <vp/signal.hpp>
 #include <vector>
 #include <deque>
+#include <algorithm>
 #include <map>
 #include <cache/cache_v4/cache_config.hpp>
 
@@ -78,6 +97,29 @@ typedef struct
     // (tagged prefetching, like the RTL snitch_icache prefetcher).
     bool prefetched;
 } cache_line_t;
+
+struct RefillSlot;
+
+// A bank with its own pipeline (cfg.bank_pipeline): the requests it could not
+// take yet, the first cycle it can take one, and what stops it.
+struct CacheBank
+{
+    std::deque<vp::IoReq *> queue;
+    int64_t next = 0;
+    // The refill the bank waits for after a miss on a line being refilled
+    RefillSlot *wait_slot = nullptr;
+    // The refill table of the bank was full on the request at the head
+    bool full = false;
+    // The refill port denied the refill of the request at the head
+    bool denied = false;
+    // Refill of a miss not sent yet, the cycle it goes, and whether the
+    // refill port denied it
+    RefillSlot *refill_slot = nullptr;
+    int64_t refill_cycle = 0;
+    bool refill_denied = false;
+
+    bool stalled() const { return this->wait_slot != nullptr || this->full || this->denied; }
+};
 
 // One refill in flight (max_refills > 1): the request sent downstream, where
 // its data goes, and the requests waiting for that line.
@@ -132,6 +174,8 @@ private:
 
     // Several refills in flight (cfg.max_refills > 1)
     vp::IoReqStatus handle_req_multi(vp::IoReq *req, bool queued, bool *blocked);
+    // What handle_req_multi did with the request
+    enum MultiOutcome { MULTI_HIT, MULTI_JOINED, MULTI_REFILL, MULTI_BLOCKED, MULTI_DENIED };
     vp::IoRespAck refill_resp_multi(RefillSlot *slot, vp::IoReq *req);
     void fsm_multi();
     void check_state_multi();
@@ -140,6 +184,13 @@ private:
     int get_refill_way_multi(unsigned int line_index);
     bool bank_has_waiting(uint32_t tag);
     void update_pending_refill();
+
+    // Bank pipelines (cfg.bank_pipeline)
+    int bank_of(uint32_t tag) { return tag & (this->cfg.refill_banks - 1); }
+    bool bank_serve(int bank_id, vp::IoReq *req, vp::IoReqStatus *status);
+    void bank_send_refill(CacheBank &bank);
+    void bank_fsm();
+    void bank_check();
 
     cache_line_t *refill(int line_index, unsigned int addr, unsigned int tag,
                           vp::IoReq *req, bool *pending);
@@ -247,6 +298,11 @@ private:
     RefillSlot *slots = nullptr;
     std::deque<vp::IoReq *> waiting;
     bool drain_blocked = false;
+    // Outcome of the last handle_req_multi, and the refill a miss joined
+    MultiOutcome last_outcome = MULTI_HIT;
+    RefillSlot *last_slot = nullptr;
+    // Banks with their own pipeline (cfg.bank_pipeline)
+    std::vector<CacheBank> banks;
 };
 
 
@@ -313,6 +369,10 @@ Cache::Cache(vp::ComponentConf &config)
         }
         this->nb_slots = this->cfg.max_refills * this->cfg.refill_banks;
         this->slots = new RefillSlot[this->nb_slots];
+        if (this->cfg.bank_pipeline)
+        {
+            this->banks.resize(this->cfg.refill_banks);
+        }
     }
 
     this->trace.msg(vp::Trace::LEVEL_INFO,
@@ -341,6 +401,10 @@ void Cache::reset(bool active)
         {
             this->slots[i].busy = false;
             this->slots[i].waiters.clear();
+        }
+        for (CacheBank &bank : this->banks)
+        {
+            bank = CacheBank();
         }
     }
 }
@@ -484,7 +548,14 @@ void Cache::fsm_handler(vp::Block *__this, vp::ClockEvent *event)
 
     if (_this->multi)
     {
-        _this->fsm_multi();
+        if (_this->cfg.bank_pipeline)
+        {
+            _this->bank_fsm();
+        }
+        else
+        {
+            _this->fsm_multi();
+        }
         return;
     }
 
@@ -944,6 +1015,29 @@ vp::IoReqStatus Cache::input_req(vp::Block *__this, vp::IoReq *req)
 
     _this->io_event.event((uint8_t *)&offset);
 
+    if (_this->multi && _this->cfg.bank_pipeline)
+    {
+        // The bank of the line takes the request if it is free this cycle and
+        // has no request waiting, otherwise the request waits for its turn.
+        int bank_id = _this->bank_of(offset >> _this->line_size_bits);
+        CacheBank &bank = _this->banks[bank_id];
+        if (bank.stalled() || bank.refill_slot != nullptr || !bank.queue.empty() ||
+            _this->clock.get_cycles() < bank.next)
+        {
+            bank.queue.push_back(req);
+            _this->bank_check();
+            return vp::IO_REQ_GRANTED;
+        }
+        vp::IoReqStatus st;
+        if (!_this->bank_serve(bank_id, req, &st))
+        {
+            bank.queue.push_front(req);
+            st = vp::IO_REQ_GRANTED;
+        }
+        _this->bank_check();
+        return st;
+    }
+
     if (_this->multi)
     {
         // Hits are served and refills are started whatever is in flight. A
@@ -1095,6 +1189,7 @@ vp::IoReqStatus Cache::handle_req_multi(vp::IoReq *req, bool queued, bool *block
     int64_t now = this->clock.get_cycles();
 
     *blocked = false;
+    this->last_outcome = MULTI_HIT;
 
     cache_line_t *line = this->get_line(req, &line_index, &tag, &line_offset);
 
@@ -1122,6 +1217,8 @@ vp::IoReqStatus Cache::handle_req_multi(vp::IoReq *req, bool queued, bool *block
                 this->trace.msg(vp::Trace::LEVEL_DEBUG,
                     "Line already being refilled, waiting for it\n");
                 slot->waiters.push_back({req, line_offset});
+                this->last_outcome = MULTI_JOINED;
+                this->last_slot = slot;
                 return vp::IO_REQ_GRANTED;
             }
         }
@@ -1132,6 +1229,7 @@ vp::IoReqStatus Cache::handle_req_multi(vp::IoReq *req, bool queued, bool *block
             (!queued && this->bank_has_waiting(tag)))
         {
             *blocked = true;
+            this->last_outcome = MULTI_BLOCKED;
             return vp::IO_REQ_GRANTED;
         }
 
@@ -1160,6 +1258,7 @@ vp::IoReqStatus Cache::handle_req_multi(vp::IoReq *req, bool queued, bool *block
         if (way == -1)
         {
             *blocked = true;
+            this->last_outcome = MULTI_BLOCKED;
             return vp::IO_REQ_GRANTED;
         }
 
@@ -1186,7 +1285,24 @@ vp::IoReqStatus Cache::handle_req_multi(vp::IoReq *req, bool queued, bool *block
 
         this->refill_event_clear_event.cancel();
 
+        if (this->cfg.bank_pipeline)
+        {
+            // The bank sends the refill itself, a few cycles later: the entry
+            // and the way are taken now.
+            line->tag = -1;
+            slot->busy = true;
+            slot->line = line;
+            slot->tag = tag;
+            slot->waiters.clear();
+            slot->waiters.push_back({req, line_offset});
+            this->pending_refill.set(1);
+            this->last_outcome = MULTI_REFILL;
+            this->last_slot = slot;
+            return vp::IO_REQ_GRANTED;
+        }
+
         vp::IoReqStatus st = this->refill_itf.req(r);
+        this->last_outcome = MULTI_REFILL;
 
         if (st == vp::IO_REQ_GRANTED)
         {
@@ -1205,6 +1321,7 @@ vp::IoReqStatus Cache::handle_req_multi(vp::IoReq *req, bool queued, bool *block
         if (st == vp::IO_REQ_DENIED)
         {
             this->refill_retry_pending = true;
+            this->last_outcome = MULTI_DENIED;
             return vp::IO_REQ_DENIED;
         }
 
@@ -1247,6 +1364,34 @@ vp::IoRespAck Cache::refill_resp_multi(RefillSlot *slot, vp::IoReq *req)
     this->trace.msg(vp::Trace::LEVEL_TRACE,
         "Received refill response (tag: 0x%x, waiters: %d)\n",
         slot->tag, (int)slot->waiters.size());
+
+    if (this->cfg.bank_pipeline)
+    {
+        // The bank writes the line and answers its request before taking the
+        // next one, or goes on with the miss which stopped it.
+        CacheBank &bank = this->banks[this->bank_of(slot->tag)];
+        int64_t now = this->clock.get_cycles();
+        if (bank.refill_slot != nullptr && bank.refill_cycle >= now)
+        {
+            // The response goes first, the refill waits for its write.
+            bank.refill_cycle += this->cfg.bank_refill_cycles;
+            bank.next = std::max(bank.next, bank.refill_cycle + 1);
+        }
+        if (bank.wait_slot == slot)
+        {
+            bank.wait_slot = nullptr;
+            bank.next = std::max(bank.next, now + this->cfg.bank_wait_cycles);
+        }
+        else if (bank.full)
+        {
+            bank.full = false;
+            bank.next = std::max(bank.next, now + 1);
+        }
+        else if (bank.wait_slot == nullptr)
+        {
+            bank.next = std::max(bank.next, now + this->cfg.bank_refill_cycles);
+        }
+    }
 
     // Free the entry before answering: a master may send its next request
     // from inside resp().
@@ -1331,6 +1476,12 @@ void Cache::fsm_multi()
 
 void Cache::check_state_multi()
 {
+    if (this->cfg.bank_pipeline)
+    {
+        this->bank_check();
+        return;
+    }
+
     if (!this->refill_retry_pending && !this->drain_blocked
         && !this->waiting.empty())
     {
@@ -1338,6 +1489,171 @@ void Cache::check_state_multi()
         {
             this->event_enqueue(this->fsm_event, 1);
         }
+    }
+}
+
+
+// Let a bank serve a request now. Returns false if the bank cannot do anything
+// with it (refill table full, no way to refill, refill port denying): the bank
+// then stops until that changes, and the request stays first in its queue.
+// Otherwise *status is what the request got (DONE for a hit, GRANTED for a
+// miss, answered once its line is there).
+bool Cache::bank_serve(int bank_id, vp::IoReq *req, vp::IoReqStatus *status)
+{
+    CacheBank &bank = this->banks[bank_id];
+    int64_t now = this->clock.get_cycles();
+    bool blocked = false;
+
+    *status = this->handle_req_multi(req, true, &blocked);
+
+    switch (this->last_outcome)
+    {
+        case MULTI_HIT:
+            bank.next = now + 1;
+            return true;
+
+        case MULTI_JOINED:
+            bank.wait_slot = this->last_slot;
+            bank.next = now + 1;
+            return true;
+
+        case MULTI_REFILL:
+            bank.refill_slot = this->last_slot;
+            bank.refill_cycle = now + this->cfg.bank_refill_delay;
+            bank.refill_denied = false;
+            bank.next = bank.refill_cycle + 1;
+            if (this->cfg.bank_refill_delay == 0)
+            {
+                this->bank_send_refill(bank);
+            }
+            return true;
+
+        case MULTI_DENIED:
+            bank.denied = true;
+            return false;
+
+        case MULTI_BLOCKED:
+        default:
+            if (this->refill_retry_pending)
+            {
+                bank.denied = true;
+            }
+            else
+            {
+                bank.full = true;
+            }
+            return false;
+    }
+}
+
+
+// Send the refill of the last miss of a bank.
+void Cache::bank_send_refill(CacheBank &bank)
+{
+    RefillSlot *slot = bank.refill_slot;
+    vp::IoReqStatus st = this->refill_itf.req(&slot->req);
+    if (st == vp::IO_REQ_DENIED)
+    {
+        // Sent again once the refill port retries, the bank waiting for it.
+        this->refill_retry_pending = true;
+        bank.refill_denied = true;
+        return;
+    }
+    if (st == vp::IO_REQ_DONE)
+    {
+        this->trace.fatal("Bank pipelines need a refill port answering later\n");
+    }
+    bank.refill_slot = nullptr;
+}
+
+
+// Each bank sends its refill when it is time, and the banks which are free
+// this cycle take the first request of their queue.
+void Cache::bank_fsm()
+{
+    int64_t now = this->clock.get_cycles();
+
+    for (CacheBank &bank : this->banks)
+    {
+        if (bank.refill_slot != nullptr && !bank.refill_denied && bank.refill_cycle <= now)
+        {
+            this->bank_send_refill(bank);
+        }
+    }
+
+    for (int i = 0; i < (int)this->banks.size(); i++)
+    {
+        CacheBank &bank = this->banks[i];
+        if (bank.refill_slot != nullptr || bank.stalled() || bank.queue.empty() || bank.next > now)
+        {
+            continue;
+        }
+
+        vp::IoReq *req = bank.queue.front();
+        vp::IoReqStatus st;
+        if (!this->bank_serve(i, req, &st))
+        {
+            continue;
+        }
+
+        this->trace.msg(vp::Trace::LEVEL_TRACE,
+            "Resumed req (req: %p, bank: %d, offset: 0x%lx, size: 0x%lx)\n",
+            req, i, req->get_addr(), req->get_size());
+
+        // Out of the queue before answering: a master may send its next
+        // request from inside resp().
+        bank.queue.pop_front();
+        if (st == vp::IO_REQ_DONE)
+        {
+            req->inc_latency(this->cfg.bank_queued_latency);
+            this->resp_queued(req);
+        }
+    }
+
+    this->bank_check();
+}
+
+
+// Wake up at the first cycle a bank with queued requests can take one.
+void Cache::bank_check()
+{
+    int64_t now = this->clock.get_cycles();
+    int64_t next = -1;
+
+    for (CacheBank &bank : this->banks)
+    {
+        if (!this->refill_retry_pending)
+        {
+            bank.denied = false;
+            if (bank.refill_denied)
+            {
+                bank.refill_denied = false;
+                bank.refill_cycle = std::max(bank.refill_cycle, now + 1);
+                bank.next = std::max(bank.next, bank.refill_cycle + 1);
+            }
+        }
+        if (bank.refill_slot != nullptr && !bank.refill_denied)
+        {
+            int64_t cycle = std::max(bank.refill_cycle, now + 1);
+            if (next == -1 || cycle < next)
+            {
+                next = cycle;
+            }
+        }
+        if (!bank.stalled() && !bank.queue.empty())
+        {
+            int64_t cycle = std::max(bank.next, now + 1);
+            if (next == -1 || cycle < next)
+            {
+                next = cycle;
+            }
+        }
+    }
+
+    // An earlier wake-up stays: the banks then just have nothing to do.
+    if (next != -1)
+    {
+        this->event_enqueue(this->fsm_event, next - now);
     }
 }
 

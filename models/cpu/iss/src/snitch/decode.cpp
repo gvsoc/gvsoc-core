@@ -257,11 +257,12 @@ int Decode::decode_insn(iss_insn_t *insn, iss_reg_t pc, iss_opcode_t opcode, iss
     insn->nb_in_reg = 0;
     insn->latency = item->u.insn.latency;
 
-    for (int i = 0; i < item->u.insn.nb_args; i++)
-    {
-        insn->out_regs[i] = -1;
-        insn->in_regs[i] = -1;
-    }
+    // Every register slot starts unused (-1). The slots are indexed by the register id
+    // of the arguments, not by the argument index, and there are fewer slots than
+    // arguments (ISS_MAX_NB_OUT_REGS/ISS_MAX_NB_IN_REGS vs ISS_MAX_DECODE_ARGS), so
+    // all of them are reset, whatever the number of arguments.
+    memset(insn->out_regs, 0xff, sizeof(insn->out_regs));
+    memset(insn->in_regs, 0xff, sizeof(insn->in_regs));
 
 #ifdef CONFIG_GVSOC_ISS_SNITCH
     insn->in_regs_fp[0] = false;

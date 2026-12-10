@@ -307,12 +307,11 @@ void flexfloat_sanitize(flexfloat_t *a)
         if (inexact && exp <= 0 && EXPONENT(CAST_TO_INT(a->value)) != 0)
         {
             // Underflow is raised for a tiny and inexact result (IEEE 754 7.5).
+            // Tininess is detected after rounding, as RISC-V requires (F
+            // extension, Subnormal Arithmetic): the value is not tiny if,
+            // rounded with an unbounded exponent range, it reaches the smallest
+            // normal. exp 1 makes the helpers round at full precision.
             bool escapes = false;
-#ifdef FLEXFLOAT_TININESS_AFTER_ROUNDING
-            // Detect tininess after rounding, which IEEE 754 allows instead of
-            // detecting it before: the value is not tiny if, rounded with an
-            // unbounded exponent range, it reaches the smallest normal. exp 1
-            // makes the helpers round at full precision.
             if (exp == 0)
             {
                 uint_t frac_all = (UINT_C(1) << a->desc.frac_bits) - 1;
@@ -325,7 +324,6 @@ void flexfloat_sanitize(flexfloat_t *a)
                        || (m == FE_DOWNWARD && flexfloat_inf_rounding(a, 1, sign, 0));
                 escapes = all_ones && up;
             }
-#endif
             if (!escapes)
                 feraiseexcept(FE_UNDERFLOW);
         }

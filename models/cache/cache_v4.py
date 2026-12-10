@@ -44,6 +44,9 @@ class CacheConfig(Config):
         Latency in cycles added to synchronous refill completions.
     max_refills : int
         Number of refills which can be in flight at once.
+    refill_resp_latency : int
+        With max_refills > 1, cycles from the last beat of a refill to the
+        answer of the requests waiting for its line.
     """
 
     size: int = cfg_field(default=0, dump=True, desc=(
@@ -120,6 +123,10 @@ class CacheConfig(Config):
         "With bank_pipeline, latency added to the answer of a hit which waited for "
         "its bank: the one the master adds to an answer given right away, since it "
         "adds nothing to a later one"
+    ))
+    refill_resp_latency: int = cfg_field(default=0, dump=True, desc=(
+        "With max_refills > 1, cycles from the last beat of a refill to the answer "
+        "of the requests waiting for its line"
     ))
     refill_free_way_first: bool = cfg_field(default=False, dump=True, desc=(
         "True if a refill goes to a free way of the set when there is one, and only "

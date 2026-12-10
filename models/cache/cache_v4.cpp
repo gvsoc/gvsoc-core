@@ -1416,7 +1416,16 @@ vp::IoRespAck Cache::refill_resp_multi(RefillSlot *slot, vp::IoReq *req)
                 memcpy(&line->data[waiter.line_offset], data, waiter.req->get_size());
             }
         }
-        this->input_itf.resp(waiter.req);
+        if (this->cfg.refill_resp_latency > 0)
+        {
+            // The line reaches the master a few cycles after its last beat
+            waiter.req->inc_latency(this->cfg.refill_resp_latency);
+            this->resp_queued(waiter.req);
+        }
+        else
+        {
+            this->input_itf.resp(waiter.req);
+        }
     }
 
     this->check_state();

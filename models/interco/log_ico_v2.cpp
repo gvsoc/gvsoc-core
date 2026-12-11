@@ -109,6 +109,9 @@ struct BankState
     // each channel.
     bool ch_flag = false;
     int ch_counter[2] = {0, 0};
+    // test_and_set_bit: cycle the bank stores the lock of a test-and-set read
+    // in, granting nothing.
+    int64_t busy_cycle = -1;
     // multicast_width: address of the pending request of each input.
     std::vector<uint64_t> pending_addr;
     // GUI trace: the address of the access currently served by this bank.
@@ -265,6 +268,7 @@ void LogIco::reset(bool active)
             b->rr_next = 0;
             b->ch_flag = false;
             b->ch_counter[0] = b->ch_counter[1] = 0;
+            b->busy_cycle = -1;
         }
     }
 }
@@ -440,6 +444,13 @@ vp::IoReqStatus LogIco::input_req(vp::Block *__this, vp::IoReq *req, int id)
         vp::IoReqStatus st = _this->banks[bank_id]->itf.req(req);
         vp_assert_always(st == vp::IO_REQ_DONE, &_this->trace,
             "IoV2Sync output returned a non-DONE status (%d)\n", (int)st);
+
+        if (_this->cfg.test_and_set_bit >= 0 && !req->get_is_write() &&
+            ((addr >> _this->cfg.test_and_set_bit) & 1))
+        {
+            // The bank stores the lock in the next cycle
+            _this->banks[bank_id]->busy_cycle = _this->clock.get_cycles() + 1;
+        }
         return vp::IO_REQ_DONE;
     }
 
@@ -471,6 +482,13 @@ void LogIco::fsm_handler(vp::Block *__this, vp::ClockEvent *event)
     for (auto &bank : _this->banks)
     {
         if (bank->pending_mask == 0) continue;
+
+        if (bank->busy_cycle == cycle)
+        {
+            // Storing the lock of a test-and-set: its requests wait a cycle
+            any_remaining = true;
+            continue;
+        }
 
         uint64_t candidates = bank->pending_mask;
         if (_this->cfg.one_access_per_input)

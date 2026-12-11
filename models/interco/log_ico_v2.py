@@ -80,6 +80,11 @@ class LogIcoConfig(Config):
         "alternates between the channels on every grant, and elects in a channel with a "
         "binary tree whose node choices come from a counter of the grants of the channel"
     ))
+    test_and_set_bit: int = cfg_field(default=-1, dump=True, desc=(
+        "Address bit of the test-and-set alias of the banks (-1: none). A read with it "
+        "set keeps its bank busy the next cycle, which stores the lock and grants "
+        "nothing else (PULP logint_TestAndSet)"
+    ))
 
 
 

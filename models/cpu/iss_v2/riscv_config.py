@@ -116,6 +116,17 @@ class RiscvConfig(Config):
         "that latency is over, like one answered later with lsu_hold_on_async (RI5CY: the "
         "pipeline waits for the response of any access, an APB register for example)."
     ))
+    lsu_store_stall_on_latency: bool = cfg_field(default=False, dump=True, desc=(
+        "True if a store answered at once with a latency stalls the core for that latency "
+        "and is then over, instead of being held while the core goes on. For a data port "
+        "answering a store with the time it waits for room in a store buffer (CVA6 with "
+        "cache.wt_dcache), during which the core cannot issue."
+    ))
+    lsu_fence_stall: int = cfg_field(default=0, dump=True, desc=(
+        "Cycles a fence costs once the accesses it waits for are done (CVA6: it flushes the "
+        "pipeline at commit). With the data_drain port bound, a fence also waits for the "
+        "cycle at which the stores are written, which the port gives."
+    ))
     irq_latency: int = cfg_field(default=0, dump=True, desc=(
         "Cycles from a change of the interrupt request input to the core seeing it, when it "
         "raises an interrupt (RI5CY behind a registered interrupt controller). A request "
@@ -171,6 +182,11 @@ class RiscvConfig(Config):
         "True if an instruction which writes a register without reading it does not wait for a "
         "load whose value is already in that register and only waits out its load-use delay "
         "(RI5CY writes back in order: a write after a load is no hazard, only a read waits)."
+    ))
+    scoreboard_waw_no_stall: bool = cfg_field(default=False, dump=True, desc=(
+        "True if an instruction which writes a register without reading it does not wait for "
+        "the loads in flight which write it: it takes the register over and their write-back "
+        "is dropped (CVA6 pulp-v3, whose scoreboard does not stall on write-after-write)."
     ))
     lsu_misaligned_store_stall: bool = cfg_field(default=False, dump=True, desc=(
         "True if a misaligned store keeps the execute stage one more cycle for its second "

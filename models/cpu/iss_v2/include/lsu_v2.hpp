@@ -84,6 +84,11 @@ struct LsuReqEntry
     // True for an access returning data to an integer register (load or
     // atomic), which counts against CONFIG_GVSOC_ISS_LSU_NB_OUTSTANDING_LOADS
     bool is_load;
+    // True from the allocation of the entry to its release
+    bool busy;
+    // Destination registers a younger instruction took over (scoreboard_waw_no_stall): the
+    // access neither writes them nor releases them in the scoreboard
+    uint64_t sb_drop_mask;
 
 #ifdef CONFIG_GVSOC_ISS_LSU_IN_ORDER
     // True when the response is back but waits for the older accesses
@@ -177,11 +182,21 @@ public:
     uint32_t pending_addr_buffer_id;
 
     vp::IoMaster data{&LsuV2::data_retry, &LsuV2::data_response};
+    // Optional: gives the cycle at which the stores sent on the data port are written, for
+    // a fence to wait for it (RiscvConfig.lsu_fence_stall)
+    vp::WireMaster<int64_t> data_drain;
 
 protected:
     // Allocate a request. Returns NULL if no entry is free and the core
     // must stall.
     inline LsuReqEntry *get_req_entry();
+public:
+    // Registers that loads in flight still have to write
+    uint64_t pending_load_regs();
+    // A younger instruction writes the registers of mask: the loads in flight writing them
+    // drop their write-back and their scoreboard release (scoreboard_waw_no_stall)
+    void waw_takeover(uint64_t mask);
+protected:
     // Free a request so that it can be used for another access.
     inline void free_req_entry(LsuReqEntry *entry);
 
@@ -266,6 +281,8 @@ protected:
     bool hold_on_async = false;
     // Same for an access answered at once with a latency (lsu_hold_on_latency)
     bool hold_on_latency = false;
+    // A store answered at once with a latency stalls the core for it (lsu_store_stall_on_latency)
+    bool store_stall_on_latency = false;
     // With the core held, the response stands for the grant of the access:
     // the core resumes on the next cycle, but the data of a load only comes
     // one cycle after the grant, so a dependent instruction waits one more.

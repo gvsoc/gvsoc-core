@@ -26,9 +26,11 @@ LsuV2::LsuV2(Iss &iss)
 
     this->hold_on_async = iss.cfg.lsu_hold_on_async;
     this->hold_on_latency = iss.cfg.lsu_hold_on_latency;
+    this->store_stall_on_latency = iss.cfg.lsu_store_stall_on_latency;
     // data's retry/resp callbacks are passed via the in-class initializer
     // of the IoMaster member; no set_retry_meth/set_resp_meth needed in v2.
     this->iss.new_master_port("data", &this->data, (vp::Block *)this);
+    this->iss.new_master_port("data_drain", &this->data_drain, (vp::Block *)this);
 
 #ifdef CONFIG_GVSOC_ISS_MEMORY
     this->iss.new_master_port("meminfo", &this->meminfo, (vp::Block *)this);
@@ -48,6 +50,8 @@ LsuV2::LsuV2(Iss &iss)
         req->holds_core = false;
         req->held_core = false;
         req->holds_latency = false;
+        req->busy = false;
+        req->sb_drop_mask = 0;
         this->req_entry_first = req;
         req->task.callback = &LsuV2::task_handle;
     }
@@ -87,6 +91,7 @@ void LsuV2::reset(bool active)
             req->holds_core = false;
             req->held_core = false;
             req->holds_latency = false;
+            req->busy = false;
             req->misaligned_size = 0;
             req->misaligned_byte_offset = 0;
             req->next = this->req_entry_first;
@@ -181,6 +186,23 @@ bool LsuV2::fence()
     if (this->nb_pending_accesses == 0)
     {
         this->pending_fence = false;
+
+        // The fence is over once the stores are written, then costs lsu_fence_stall
+        int64_t stall = this->iss.cfg.lsu_fence_stall;
+        if (this->data_drain.is_bound())
+        {
+            int64_t drained = 0;
+            this->data_drain.sync_back(&drained);
+            int64_t now = this->iss.clock.get_cycles();
+            if (drained > now)
+            {
+                stall += drained - now;
+            }
+        }
+        if (stall > 0)
+        {
+            this->iss.exec.stall_cycles_inc(stall);
+        }
         return false;
     }
 
@@ -254,6 +276,37 @@ void LsuV2::hold_core(LsuReqEntry *entry)
 }
 
 
+uint64_t LsuV2::pending_load_regs()
+{
+    uint64_t mask = 0;
+    for (int i = 0; i < CONFIG_GVSOC_ISS_LSU_NB_OUTSTANDING; i++)
+    {
+        LsuReqEntry *entry = &this->req_entry[i];
+        if (entry->busy && entry->req.get_opcode() == vp::IoReqOpcode::READ &&
+            entry->reg < 64)
+        {
+            mask |= 1ULL << entry->reg;
+        }
+    }
+    return mask;
+}
+
+void LsuV2::waw_takeover(uint64_t mask)
+{
+    for (int i = 0; i < CONFIG_GVSOC_ISS_LSU_NB_OUTSTANDING; i++)
+    {
+        LsuReqEntry *entry = &this->req_entry[i];
+        if (entry->busy && entry->req.get_opcode() == vp::IoReqOpcode::READ &&
+            entry->reg < 64 && ((mask >> entry->reg) & 1))
+        {
+            this->trace.msg("Write-back taken over by a younger instruction (req: %p, reg: %d)\n",
+                &entry->req, entry->reg);
+            entry->sb_drop_mask |= 1ULL << entry->reg;
+            entry->reg = ISS_DUMMY_REG;
+        }
+    }
+}
+
 void LsuV2::release_core(LsuReqEntry *entry)
 {
     if (entry->holds_core)
@@ -321,6 +374,7 @@ vp::IoRespAck LsuV2::data_response(vp::Block *__this, vp::IoReq *req)
 #endif
 
     InsnEntry *insn_entry = entry->insn_entry;
+    uint64_t sb_drop_mask = entry->sb_drop_mask;
     _this->iss.lsu.req_retire_hook(entry);
     _this->handle_req_end(entry);
 #ifdef CONFIG_GVSOC_ISS_REGFILE_SCOREBOARD
@@ -331,7 +385,7 @@ vp::IoRespAck LsuV2::data_response(vp::Block *__this, vp::IoReq *req)
     // also clear the bits the same cycle. Applies to any core wired
     // with a scoreboard, not just those opting into in-order commit.
     iss_insn_t *insn = _this->iss.exec.get_insn(insn_entry);
-    _this->iss.exec.schedule_scoreboard_release(insn->sb_out_reg_mask,
+    _this->iss.exec.schedule_scoreboard_release(insn->sb_out_reg_mask & ~sb_drop_mask,
         _this->async_load_use_delay());
     _this->iss.exec.insn_terminate(insn_entry, /*defer_scoreboard_release=*/true);
 #else
@@ -570,6 +624,19 @@ bool LsuV2::data_req_aligned(iss_insn_t *insn, iss_addr_t addr, int size,
         // ``handle_req_end``.
 #if defined(CONFIG_GVSOC_ISS_TIMED)
         this->sync_latency = req->get_latency();
+
+        // A store whose latency is the time the core cannot issue: stall for it and
+        // complete it now
+        if (this->store_stall_on_latency && opcode == vp::IoReqOpcode::WRITE &&
+            entry->misaligned_size == 0 && entry->misaligned_byte_offset == 0)
+        {
+            if (req->get_latency() > 0)
+            {
+                this->iss.exec.stall_cycles_inc(req->get_latency());
+            }
+            this->handle_req_end(entry);
+            return false;
+        }
 #endif
         if (this->handle_req_response(entry))
         {
@@ -834,6 +901,7 @@ void LsuV2::task_handle(Iss *iss, Task *task)
     bool held_core = (entry->holds_core || entry->held_core) && !entry->holds_latency;
     entry->held_core = false;
     entry->holds_latency = false;
+    uint64_t sb_drop_mask = entry->sb_drop_mask;
     iss->lsu.req_retire_hook(entry);
     iss->lsu.handle_req_end(entry);
 #ifdef CONFIG_GVSOC_ISS_REGFILE_SCOREBOARD
@@ -842,7 +910,7 @@ void LsuV2::task_handle(Iss *iss, Task *task)
     // `insn_terminate` to leave the scoreboard alone so the parked
     // mask fires one cycle from now.
     iss_insn_t *insn = iss->exec.get_insn(insn_entry);
-    iss->exec.schedule_scoreboard_release(insn->sb_out_reg_mask,
+    iss->exec.schedule_scoreboard_release(insn->sb_out_reg_mask & ~sb_drop_mask,
         held_core ? iss->lsu.async_load_use_delay() : 1);
     iss->exec.insn_terminate(insn_entry, /*defer_scoreboard_release=*/true);
 #else
@@ -996,7 +1064,8 @@ void LsuV2::memcheck_handle_load(LsuReqEntry *entry, int size)
 
     vp::IoReq *req = &entry->req;
 
-    if (entry->reg == 0)
+    // x0, or a register a younger instruction took over (scoreboard_waw_no_stall)
+    if (entry->reg == 0 || entry->reg == ISS_DUMMY_REG)
     {
         return;
     }

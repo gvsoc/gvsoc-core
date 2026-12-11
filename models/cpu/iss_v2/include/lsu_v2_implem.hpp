@@ -179,6 +179,8 @@ inline LsuReqEntry *LsuV2::get_req_entry()
     this->nb_pending_accesses++;
     LsuReqEntry *req = this->req_entry_first;
     this->req_entry_first = req->next;
+    req->busy = true;
+    req->sb_drop_mask = 0;
     return req;
 }
 
@@ -231,6 +233,7 @@ inline void LsuV2::free_req_entry(LsuReqEntry *entry)
 {
     this->nb_pending_accesses--;
     this->nb_pending_loads -= entry->is_load;
+    entry->busy = false;
     entry->next = this->req_entry_first;
     this->req_entry_first = entry;
 

@@ -113,6 +113,21 @@ inline bool Regfile::scoreboard_insn_check(iss_insn_t *insn)
 {
     uint64_t blocking = insn->sb_reg_mask & this->sb_reg_invalid;
     if (blocking == 0) return false;
+#ifdef CONFIG_GVSOC_ISS_LSU_V2
+    if (this->iss.cfg.scoreboard_waw_no_stall && (blocking & insn->sb_in_reg_mask) == 0)
+    {
+        // Only registers the instruction writes, still to be written by loads: the
+        // instruction takes them over, the loads drop their write-back
+        uint64_t slot = this->iss.exec.delayed_release_mask();
+        if ((blocking & ~(slot | this->iss.lsu.pending_load_regs())) == 0)
+        {
+            this->iss.exec.delayed_release_drop(blocking);
+            this->iss.lsu.waw_takeover(blocking);
+            this->sb_reg_invalid_clear_mask(blocking);
+            return false;
+        }
+    }
+#endif
     if (this->iss.cfg.scoreboard_waw_after_writeback)
     {
         // Only written registers whose loaded value is already there: no

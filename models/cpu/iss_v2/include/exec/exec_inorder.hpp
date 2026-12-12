@@ -161,6 +161,18 @@ public:
     inline void stall_cycles_inc(int inc) {}
 #endif
 
+    // Issue window: the instruction just dispatched delivers its result at cycle done
+    // without being held: it keeps its place until then, freed like that of a held one
+#ifdef CONFIG_GVSOC_ISS_EXEC_ISSUE_WINDOW
+    inline void issue_window_occupy(int64_t done)
+    {
+        this->window_held.push_back({NULL, this->dispatch_seq - 1,
+            done + CONFIG_GVSOC_ISS_EXEC_ISSUE_WINDOW_RELEASE});
+    }
+#else
+    inline void issue_window_occupy(int64_t done) {}
+#endif
+
     iss_reg_t current_insn;
     vp::ClockEvent instr_event;
     vp::reg_64 retained;
@@ -215,9 +227,10 @@ protected:
 #ifdef CONFIG_GVSOC_ISS_EXEC_ISSUE_WINDOW
     // Issue window (e.g. the scoreboard of CVA6): instructions commit in order, so an
     // instruction cannot issue CONFIG_GVSOC_ISS_EXEC_ISSUE_WINDOW instructions or more after
-    // the oldest one not committed. Only held instructions (waiting for a response) finish
-    // late; the others are counted by their dispatch number. A held instruction frees its
-    // place CONFIG_GVSOC_ISS_EXEC_ISSUE_WINDOW_RELEASE cycles after it finishes (its commit).
+    // the oldest one not committed. Only held instructions (waiting for a response) and
+    // those registered with issue_window_occupy (a result coming later) finish late; the
+    // others are counted by their dispatch number. A late instruction frees its place
+    // CONFIG_GVSOC_ISS_EXEC_ISSUE_WINDOW_RELEASE cycles after it finishes (its commit).
     inline bool issue_window_full();
     inline void issue_window_dispatched() { this->dispatch_seq++; }
     struct WindowSlot

@@ -204,6 +204,10 @@ void ExecInOrder::exec_instr(vp::Block *__this, vp::ClockEvent *event)
 
         if (iss->exec.issue_window_full()) return;
 
+#if defined(CONFIG_GVSOC_ISS_TIMED)
+        if (iss->timing.event_insn_issue_blocked(insn)) return;
+#endif
+
         if (iss->regfile.scoreboard_insn_check(insn)) return;
 
         iss->regfile.scoreboard_insn_start(insn);
@@ -331,10 +335,14 @@ void ExecInOrder::exec_instr_check_all(vp::Block *__this, vp::ClockEvent *event)
     {
 #if defined(CONFIG_GVSOC_ISS_IRQ_AFTER_FETCH)
         // An interrupt is taken on an instruction ready to go (CVA6 takes it at commit): not
-        // while the fetch of the instruction is still pending, e.g. after an xret
+        // while the fetch of the instruction is still pending, e.g. after an xret,
+        // nor before the older instructions whose result comes later have committed (the
+        // check is then retried on the next cycle, in this handler)
+        bool irq_deferred = false;
         if (!_this->skip_irq_check)
         {
-            if (_this->iss.irq.check()) return;
+            irq_deferred = iss->timing.event_irq_deferred();
+            if (!irq_deferred && _this->iss.irq.check()) return;
         }
         else
         {
@@ -342,7 +350,7 @@ void ExecInOrder::exec_instr_check_all(vp::Block *__this, vp::ClockEvent *event)
         }
 
         // Back to the fast handler only once the interrupts were checked
-        if (_this->can_switch_to_fast_mode())
+        if (!irq_deferred && _this->can_switch_to_fast_mode())
         {
             _this->switch_to_fast_mode();
         }
@@ -360,6 +368,10 @@ void ExecInOrder::exec_instr_check_all(vp::Block *__this, vp::ClockEvent *event)
         }
 
         if (_this->issue_window_full()) return;
+
+#if defined(CONFIG_GVSOC_ISS_TIMED)
+        if (iss->timing.event_insn_issue_blocked(insn)) return;
+#endif
 
         if (iss->regfile.scoreboard_insn_check(insn)) return;
 

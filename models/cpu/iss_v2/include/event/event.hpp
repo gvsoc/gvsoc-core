@@ -146,6 +146,14 @@ public:
     // contention, etc. Default: no-op, so cores that don't tag any insn
     // and don't override this pay nothing beyond the latency != 0 check.
     virtual inline void event_insn_latency_account(iss_insn_t *insn, int latency) {}
+    // Called before an instruction issues: true when a functional unit it needs is busy, the
+    // instruction then waits at issue (retried every cycle), younger ones behind it. Lets a
+    // core model structural hazards per unit. Default: never.
+    inline bool event_insn_issue_blocked(iss_insn_t *insn) { return false; }
+    // With CONFIG_GVSOC_ISS_IRQ_AFTER_FETCH (interrupts taken at commit): true while an older
+    // instruction whose result comes later has not committed, the interrupt waits for it.
+    // Default: never.
+    inline bool event_irq_deferred() { return false; }
     // Cycles an instruction of a resource waited for its shared unit (see
     // Resources), for the performance counters of the core
     virtual inline void event_resource_stall(int id, int64_t cycles) {}

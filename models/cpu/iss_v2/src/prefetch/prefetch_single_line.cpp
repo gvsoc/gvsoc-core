@@ -38,6 +38,7 @@ void PrefetchSingleLine::reset(bool active)
 {
     if (active)
     {
+        this->refill_ready = -1;
         this->flush();
         this->prefetch_insn = NULL;
 #ifdef CONFIG_GVSOC_ISS_LSU_V2
@@ -372,7 +373,14 @@ void PrefetchSingleLine::stall_latency(vp::IoReq *req, int ahead)
         this->trace.msg(vp::Trace::LEVEL_TRACE, "Fetch stall (latency: %ld, ahead: %d)\n",
             (long)latency, ahead);
         this->iss.timing.event_imiss_account(latency - ahead);
-        this->iss.exec.stall_cycles_inc(latency - ahead);
+        if (this->latency_in_timeline)
+        {
+            this->refill_ready = this->iss.clock.get_cycles() + latency - ahead;
+        }
+        else
+        {
+            this->iss.exec.stall_cycles_inc(latency - ahead);
+        }
     }
 }
 

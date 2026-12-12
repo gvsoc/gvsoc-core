@@ -133,6 +133,10 @@ class CacheConfig(Config):
         "evicts a pseudo-random way once every way is valid (the PULP caches). False "
         "(default) always picks a pseudo-random way."
     ))
+    flush_cycles: int = cfg_field(default=0, dump=True, desc=(
+        "Cycles from a flush to its acknowledge (flush_ack), for a cache invalidating its "
+        "sets one after the other. 0 (default): acknowledged at once."
+    ))
 
 
 class Cache(Component):

@@ -86,6 +86,15 @@ private:
     // Stall the core for the latency annotated on a fetch answered inline
     void stall_latency(vp::IoReq *req, int ahead);
 
+protected:
+    // True if a fetch latency does not stall the core but is left to a frontend model
+    // keeping its own fetch timeline: refill_ready is then the cycle the line refilled last
+    // is there
+    bool latency_in_timeline = false;
+    int64_t refill_ready = -1;
+
+private:
+
 #ifdef CONFIG_GVSOC_ISS_LSU_V2
     // Fetch the line at `addr` ahead of its use, while the instruction at
     // `insn_addr` executes

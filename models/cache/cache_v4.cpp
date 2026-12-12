@@ -152,6 +152,7 @@ private:
     static void refill_event_clear_handler(vp::Block *__this, vp::ClockEvent *event);
     static void fsm_handler(vp::Block *__this, vp::ClockEvent *event);
     static void delayed_resp_handler(vp::Block *__this, vp::ClockEvent *event);
+    static void flush_ack_handler(vp::Block *__this, vp::ClockEvent *event);
 
     // Answer a request which was queued (its master got IO_REQ_GRANTED) and is
     // now served: the latency annotated on it is applied as a delay, since the
@@ -261,6 +262,8 @@ private:
     // (in order for the same cycle)
     std::multimap<int64_t, vp::IoReq *> delayed_resps;
     vp::ClockEvent  delayed_resp_event;
+    // Acknowledge of a flush taking cfg.flush_cycles
+    vp::ClockEvent  flush_ack_event;
 
     // Earliest cycle at which another synchronous refill can complete. Used to
     // fold a previous refill's in-flight window into subsequent synchronous
@@ -313,7 +316,8 @@ Cache::Cache(vp::ComponentConf &config)
       refill_event(*this, "refill_addr", 32),
       req_event(*this, "req_addr", 64, vp::SignalCommon::ResetKind::HighZ),
       refill_event_clear_event(this, &Cache::refill_event_clear_handler),
-      delayed_resp_event(this, &Cache::delayed_resp_handler)
+      delayed_resp_event(this, &Cache::delayed_resp_handler),
+      flush_ack_event(this, &Cache::flush_ack_handler)
 {
     // Derived geometry — CacheConfig carries bytes, we unpack into log2s.
     this->line_size_bits = ceil_log2(this->cfg.line_size);
@@ -871,8 +875,22 @@ void Cache::flush_cache()
 
     if (this->flush_ack_itf.is_bound())
     {
-        this->flush_ack_itf.sync(true);
+        if (this->cfg.flush_cycles > 0)
+        {
+            this->flush_ack_event.enqueue(this->cfg.flush_cycles);
+        }
+        else
+        {
+            this->flush_ack_itf.sync(true);
+        }
     }
+}
+
+
+void Cache::flush_ack_handler(vp::Block *__this, vp::ClockEvent *event)
+{
+    Cache *_this = (Cache *)__this;
+    _this->flush_ack_itf.sync(true);
 }
 
 

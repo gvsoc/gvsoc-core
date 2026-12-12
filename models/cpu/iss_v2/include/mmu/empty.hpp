@@ -36,6 +36,7 @@ public:
     inline bool store_virt_to_phys(iss_addr_t virt_addr, iss_addr_t &phys_addr, bool &use_mem_array);
 
     inline void flush(iss_addr_t address, iss_reg_t address_space) {}
+    inline void mode_changed(int old_mode, int new_mode) {}
 
 private:
     Iss &iss;

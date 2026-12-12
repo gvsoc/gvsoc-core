@@ -36,6 +36,9 @@ inline bool Mmu::insn_virt_to_phys(iss_addr_t virt_addr, iss_addr_t &phys_addr)
 
     if (likely(this->tlb_insn_tag[index] == tag))
     {
+#ifdef CONFIG_GVSOC_ISS_MMU_TLB_ENTRIES
+        this->itlb.touch(this->tlb_insn_entry[index]);
+#endif
         phys_addr = virt_addr + this->tlb_insn_phys_addr[index];
         return false;
     }
@@ -52,6 +55,9 @@ inline bool Mmu::load_virt_to_phys(iss_addr_t virt_addr, iss_addr_t &phys_addr, 
 
     if (likely(this->tlb_load_tag[index] == tag))
     {
+#ifdef CONFIG_GVSOC_ISS_MMU_TLB_ENTRIES
+        this->dtlb.touch(this->tlb_ls_entry[index]);
+#endif
         phys_addr = virt_addr + this->tlb_ls_phys_addr[index];
         use_mem_array = this->tlb_load_use_mem_array[index];
         return false;
@@ -77,6 +83,9 @@ inline bool Mmu::store_virt_to_phys(iss_addr_t virt_addr, iss_addr_t &phys_addr,
 
     if (likely(this->tlb_store_tag[index] == tag))
     {
+#ifdef CONFIG_GVSOC_ISS_MMU_TLB_ENTRIES
+        this->dtlb.touch(this->tlb_ls_entry[index]);
+#endif
         phys_addr = virt_addr + this->tlb_ls_phys_addr[index];
         use_mem_array = this->tlb_load_use_mem_array[index];
         return false;

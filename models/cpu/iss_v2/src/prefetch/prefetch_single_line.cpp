@@ -39,6 +39,9 @@ void PrefetchSingleLine::reset(bool active)
     if (active)
     {
         this->refill_ready = -1;
+#ifdef CONFIG_GVSOC_ISS_MMU_TLB_ENTRIES
+        this->walk_pending = 0;
+#endif
         this->flush();
         this->prefetch_insn = NULL;
 #ifdef CONFIG_GVSOC_ISS_LSU_V2
@@ -375,7 +378,11 @@ void PrefetchSingleLine::stall_latency(vp::IoReq *req, int ahead)
         this->iss.timing.event_imiss_account(latency - ahead);
         if (this->latency_in_timeline)
         {
-            this->refill_ready = this->iss.clock.get_cycles() + latency - ahead;
+            int64_t start = this->iss.clock.get_cycles();
+#ifdef CONFIG_GVSOC_ISS_MMU_TLB_ENTRIES
+            start += this->walk_pending;
+#endif
+            this->refill_ready = start + latency - ahead;
         }
         else
         {
@@ -383,6 +390,22 @@ void PrefetchSingleLine::stall_latency(vp::IoReq *req, int ahead)
         }
     }
 }
+
+#ifdef CONFIG_GVSOC_ISS_MMU_TLB_ENTRIES
+void PrefetchSingleLine::walk_account()
+{
+    int64_t cycles = this->iss.mmu.insn_walk_cycles;
+    this->iss.mmu.insn_walk_cycles = 0;
+    if (this->latency_in_timeline)
+    {
+        this->walk_pending += cycles;
+    }
+    else
+    {
+        this->iss.exec.stall_cycles_inc(cycles);
+    }
+}
+#endif
 
 int PrefetchSingleLine::fill(iss_addr_t addr)
 {
@@ -506,6 +529,12 @@ bool PrefetchSingleLine::fetch(iss_reg_t addr)
     {
         return false;
     }
+#ifdef CONFIG_GVSOC_ISS_MMU_TLB_ENTRIES
+    if (unlikely(this->iss.mmu.insn_walk_cycles != 0))
+    {
+        this->walk_account();
+    }
+#endif
 #else
     phys_addr = addr;
 #endif

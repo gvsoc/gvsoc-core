@@ -54,6 +54,48 @@ struct Pte
     };
 };
 
+#ifdef CONFIG_GVSOC_ISS_MMU_TLB_ENTRIES
+// Timing model of a small fully-associative TLB, with tree-PLRU replacement, an invalid entry
+// being taken first (CVA6's ITLB and DTLB, cva6_tlb.sv). It only tells which translations a
+// core like CVA6 holds: the functional TLB of the Mmu keeps a translation only while its entry
+// is here, so that a translation missing it costs a page-table walk.
+class MmuTimedTlb
+{
+public:
+    static constexpr int NB_ENTRIES = CONFIG_GVSOC_ISS_MMU_TLB_ENTRIES;
+    static_assert((NB_ENTRIES & (NB_ENTRIES - 1)) == 0 && NB_ENTRIES <= 32,
+        "The TLB timing model needs a power of 2 of at most 32 entries");
+
+    void flush();
+    void invalidate(int entry);
+    // Entry translating virt_addr, -1 if none
+    int lookup(iss_addr_t virt_addr);
+    // Entry to replace
+    int victim();
+    // The entry now translates the page of virt_addr at this level (0: 4 KB page)
+    void fill(int entry, iss_addr_t virt_addr, int level);
+    // Marks an access to the entry, -1 being no entry. Called on every access hitting the
+    // functional TLB: only a change of entry updates the replacement state.
+    inline void touch(int entry)
+    {
+        if (unlikely(entry != this->last))
+        {
+            this->touch_update(entry);
+        }
+    }
+
+private:
+    void touch_update(int entry);
+
+    iss_addr_t vpn[NB_ENTRIES];
+    int level[NB_ENTRIES];
+    bool valid[NB_ENTRIES];
+    // Tree nodes in heap order from 1, a bit set when the victim is in the right subtree
+    uint32_t plru;
+    int last;
+};
+#endif
+
 class Mmu
 {
 public:
@@ -71,7 +113,17 @@ public:
     inline bool tlb_use_mem_array(iss_addr_t phys_page);
 
     bool satp_update(iss_insn_t *insn, bool is_write, iss_reg_t &value);
+    // sfence.vma
     void flush(iss_addr_t address, iss_reg_t address_space);
+    // The functional TLB holds translations for one privilege mode: M-mode accesses are not
+    // translated
+    void mode_changed(int old_mode, int new_mode);
+
+#ifdef CONFIG_GVSOC_ISS_MMU_TLB_ENTRIES
+    // Cycles of the page-table walks of fetches not accounted yet: the fetch unit takes them
+    // into its timing
+    int64_t insn_walk_cycles = 0;
+#endif
 
     // Called by the LSU when the response of an asynchronous PTE read is received,
     // to resume the page-table walk.
@@ -88,6 +140,22 @@ public:
     vp::IoReq pte_req;
 
 private:
+    // Drops the translations of the functional TLB
+    void tlb_flush();
+#ifdef CONFIG_GVSOC_ISS_MMU_TLB_ENTRIES
+    // The walk for the access found its leaf at current_level: the translation goes into the
+    // TLB timing model, through a walk if it was not there, and the functional TLB entry at
+    // index is tied to its entry
+    void timed_tlb_fill(int index);
+    MmuTimedTlb itlb;
+    MmuTimedTlb dtlb;
+    // Entry of the timing model each functional entry belongs to, -1 for none
+    int tlb_insn_entry[MMU_TLB_NB_ENTRIES];
+    int tlb_ls_entry[MMU_TLB_NB_ENTRIES];
+    // Cycle the walker is free from: the walks are done one after the other, and after the
+    // flush of the TLBs an sfence.vma starts
+    int64_t walker_free;
+#endif
     bool read_pte(iss_addr_t pte_addr);
 #ifdef CONFIG_GVSOC_ISS_LSU_V2
     // Handles the status of a PTE read sent with io_v2. Same return value as read_pte.

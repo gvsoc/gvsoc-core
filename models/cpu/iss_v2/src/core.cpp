@@ -229,6 +229,7 @@ bool Core::sstatus_update(iss_insn_t *insn, bool is_write, iss_reg_t &value)
 
 void Core::mode_set(int mode)
 {
+    this->iss.mmu.mode_changed(this->mode, mode);
     this->mode = mode;
     this->iss.insn_cache.mode_flush();
 }

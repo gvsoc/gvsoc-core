@@ -92,6 +92,13 @@ protected:
     // is there
     bool latency_in_timeline = false;
     int64_t refill_ready = -1;
+#ifdef CONFIG_GVSOC_ISS_MMU_TLB_ENTRIES
+    // With latency_in_timeline, cycles of the page-table walk of the fetch, for the fetch
+    // timeline to take: the refill of its line starts after it
+    int64_t walk_pending = 0;
+    // Takes into the fetch timing the page-table walks of the MMU
+    void walk_account();
+#endif
 
 private:
 

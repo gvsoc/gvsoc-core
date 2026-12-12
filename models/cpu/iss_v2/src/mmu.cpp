@@ -51,7 +51,13 @@ void Mmu::reset(bool active)
         this->pte_denied = false;
 #endif
 
-        this->flush(0, 0);
+        this->tlb_flush();
+#ifdef CONFIG_GVSOC_ISS_MMU_TLB_ENTRIES
+        this->itlb.flush();
+        this->dtlb.flush();
+        this->walker_free = 0;
+        this->insn_walk_cycles = 0;
+#endif
     }
 }
 
@@ -94,7 +100,9 @@ bool Mmu::satp_update(iss_insn_t *insn, bool is_write, iss_reg_t &value)
             pt_base, asid, mode);
     }
 
-    this->flush(0, 0);
+    // The TLB itself is not flushed (only sfence.vma does it on CVA6), only the translations
+    // the model keeps to be fast
+    this->tlb_flush();
     this->iss.insn_cache.mode_flush();
 
     return true;
@@ -107,9 +115,8 @@ bool Mmu::satp_update(iss_insn_t *insn, bool is_write, iss_reg_t &value)
 #endif
 }
 
-void Mmu::flush(iss_addr_t address, iss_reg_t address_space)
+void Mmu::tlb_flush()
 {
-    // For now just flush everything
     for (int i=0; i<MMU_TLB_NB_ENTRIES; i++)
     {
         this->tlb_insn_tag[i] = -1;
@@ -117,6 +124,180 @@ void Mmu::flush(iss_addr_t address, iss_reg_t address_space)
         this->tlb_store_tag[i] = -1;
     }
 }
+
+void Mmu::flush(iss_addr_t address, iss_reg_t address_space)
+{
+    // The functional TLB is flushed entirely, the translations still in the TLB timing model
+    // come back without a walk
+    this->tlb_flush();
+
+#ifdef CONFIG_GVSOC_ISS_MMU_TLB_ENTRIES
+    // The TLB entries of the page, or all of them without an address (the ASID is ignored)
+    if (address != 0)
+    {
+        for (MmuTimedTlb *tlb : {&this->itlb, &this->dtlb})
+        {
+            int entry;
+            while ((entry = tlb->lookup(address)) >= 0)
+            {
+                tlb->invalidate(entry);
+            }
+        }
+    }
+    else
+    {
+        this->itlb.flush();
+        this->dtlb.flush();
+    }
+
+    // The walks wait for the flush of the TLBs, which on CVA6 goes through every set of the
+    // shared TLB, with or without an address (cva6_shared_tlb.sv)
+    int64_t cycles = this->iss.clock.get_cycles();
+    this->walker_free = std::max(this->walker_free, cycles) + CONFIG_GVSOC_ISS_MMU_SFENCE_CYCLES;
+    this->trace.msg(vp::Trace::LEVEL_DEBUG, "TLB flush (address: 0x%lx, walks from cycle %ld)\n",
+        address, this->walker_free);
+#endif
+}
+
+void Mmu::mode_changed(int old_mode, int new_mode)
+{
+    if ((old_mode == PRIV_M) != (new_mode == PRIV_M))
+    {
+        this->tlb_flush();
+    }
+}
+
+#ifdef CONFIG_GVSOC_ISS_MMU_TLB_ENTRIES
+void MmuTimedTlb::flush()
+{
+    for (int i = 0; i < NB_ENTRIES; i++)
+    {
+        this->valid[i] = false;
+    }
+    this->plru = 0;
+    this->last = -2;
+}
+
+void MmuTimedTlb::invalidate(int entry)
+{
+    this->valid[entry] = false;
+}
+
+int MmuTimedTlb::lookup(iss_addr_t virt_addr)
+{
+    for (int i = 0; i < NB_ENTRIES; i++)
+    {
+        if (this->valid[i] && (virt_addr >> (MMU_PGSHIFT + 9 * this->level[i])) == this->vpn[i])
+        {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int MmuTimedTlb::victim()
+{
+    for (int i = 0; i < NB_ENTRIES; i++)
+    {
+        if (!this->valid[i])
+        {
+            return i;
+        }
+    }
+    int node = 1;
+    while (node < NB_ENTRIES)
+    {
+        node = 2 * node + ((this->plru >> node) & 1);
+    }
+    return node - NB_ENTRIES;
+}
+
+void MmuTimedTlb::fill(int entry, iss_addr_t virt_addr, int level)
+{
+    this->vpn[entry] = virt_addr >> (MMU_PGSHIFT + 9 * level);
+    this->level[entry] = level;
+    this->valid[entry] = true;
+}
+
+void MmuTimedTlb::touch_update(int entry)
+{
+    this->last = entry;
+    if (entry < 0)
+    {
+        return;
+    }
+    // The nodes on the way to the entry point away from it
+    int node = 1;
+    for (int span = NB_ENTRIES / 2; span >= 1; span /= 2)
+    {
+        int right = (entry & span) != 0;
+        if (right)
+        {
+            this->plru &= ~(1U << node);
+        }
+        else
+        {
+            this->plru |= 1U << node;
+        }
+        node = 2 * node + right;
+    }
+}
+
+void Mmu::timed_tlb_fill(int index)
+{
+    bool insn = this->access_type & ACCESS_INSN;
+    MmuTimedTlb &tlb = insn ? this->itlb : this->dtlb;
+    int *entries = insn ? this->tlb_insn_entry : this->tlb_ls_entry;
+    int entry = tlb.lookup(this->current_virt_addr);
+
+    if (entry < 0)
+    {
+        // The translations of the entry replaced leave the functional TLB
+        entry = tlb.victim();
+        for (int i = 0; i < MMU_TLB_NB_ENTRIES; i++)
+        {
+            if (entries[i] == entry)
+            {
+                entries[i] = -1;
+                if (insn)
+                {
+                    this->tlb_insn_tag[i] = -1;
+                }
+                else
+                {
+                    this->tlb_load_tag[i] = -1;
+                    this->tlb_store_tag[i] = -1;
+                }
+            }
+        }
+        tlb.fill(entry, this->current_virt_addr, this->current_level);
+
+        // A walk reads a PTE per level through the D$, once the walk before it and a TLB
+        // flush are over (cva6_ptw.sv)
+        int64_t cycles = this->iss.clock.get_cycles();
+        int64_t start = std::max(cycles, this->walker_free);
+        this->walker_free = start + CONFIG_GVSOC_ISS_MMU_WALK_CYCLES +
+            (this->nb_levels - this->current_level) * CONFIG_GVSOC_ISS_MMU_WALK_LEVEL_CYCLES;
+        int64_t walk = this->walker_free - cycles;
+
+        this->trace.msg(vp::Trace::LEVEL_DEBUG, "TLB miss (%s, virt_addr: 0x%lx, level: %d, "
+            "entry: %d, walk cycles: %ld)\n", insn ? "insn" : "data", this->current_virt_addr,
+            this->current_level, entry, walk);
+
+        if (insn)
+        {
+            this->insn_walk_cycles += walk;
+        }
+        else
+        {
+            this->iss.exec.stall_cycles_inc(walk);
+        }
+    }
+
+    tlb.touch(entry);
+    entries[index] = entry;
+}
+#endif
 
 void Mmu::raise_exception()
 {
@@ -197,6 +378,9 @@ bool Mmu::walk_continue()
                     this->raise_exception();
                     return true;
                 }
+#ifdef CONFIG_GVSOC_ISS_MMU_TLB_ENTRIES
+                this->timed_tlb_fill(index);
+#endif
 
                 this->tlb_insn_tag[index] = tag;
                 this->tlb_insn_phys_addr[index] = phys_base - virt_base;
@@ -212,6 +396,9 @@ bool Mmu::walk_continue()
                     this->raise_exception();
                     return true;
                 }
+#ifdef CONFIG_GVSOC_ISS_MMU_TLB_ENTRIES
+                this->timed_tlb_fill(index);
+#endif
 
                 this->tlb_load_tag[index] = -1;
                 this->tlb_store_tag[index] = -1;
@@ -416,6 +603,17 @@ bool Mmu::virt_to_phys_miss(iss_addr_t virt_addr, iss_addr_t &phys_addr, bool &u
     {
         phys_addr = virt_addr;
 
+#ifdef CONFIG_GVSOC_ISS_MMU_TLB_ENTRIES
+        // Not translated: no TLB entry
+        if (this->access_type & ACCESS_INSN)
+        {
+            this->tlb_insn_entry[index] = -1;
+        }
+        else
+        {
+            this->tlb_ls_entry[index] = -1;
+        }
+#endif
         if (this->access_type & ACCESS_INSN)
         {
             this->tlb_insn_phys_addr[index] = 0;

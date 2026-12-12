@@ -258,9 +258,29 @@ class PmpEmpty(IssModule):
         iss.isa.add_include('<cpu/iss_v2/include/pmp/empty.hpp>')
 
 class Mmu(IssModule):
+    """sv39 MMU, walking the page table through the data port.
+
+    ``tlb_entries`` > 0 models the timing of the TLBs of a core like CVA6: one for fetches and
+    one for data accesses, of that many entries each (fully associative, tree-PLRU). A
+    translation missing them costs a page-table walk of ``walk_cycles`` plus
+    ``walk_level_cycles`` per level read, one walk at a time, and sfence.vma holds the next
+    walk ``sfence_cycles``.
+    """
+    def __init__(self, tlb_entries: int=0, walk_cycles: int=0, walk_level_cycles: int=0,
+            sfence_cycles: int=0):
+        self.tlb_entries = tlb_entries
+        self.walk_cycles = walk_cycles
+        self.walk_level_cycles = walk_level_cycles
+        self.sfence_cycles = sfence_cycles
+
     @override
     def gen(self, iss: RiscvCommon):
         iss.isa.add_define('CONFIG_GVSOC_ISS_MMU', 'Mmu')
+        if self.tlb_entries > 0:
+            iss.isa.add_define('CONFIG_GVSOC_ISS_MMU_TLB_ENTRIES', self.tlb_entries)
+            iss.isa.add_define('CONFIG_GVSOC_ISS_MMU_WALK_CYCLES', self.walk_cycles)
+            iss.isa.add_define('CONFIG_GVSOC_ISS_MMU_WALK_LEVEL_CYCLES', self.walk_level_cycles)
+            iss.isa.add_define('CONFIG_GVSOC_ISS_MMU_SFENCE_CYCLES', self.sfence_cycles)
         # Boolean marker for code which must only be compiled when the real MMU is
         # included, like the LSU routing of page-table walk responses
         iss.isa.add_define('CONFIG_GVSOC_ISS_MMU_ENABLED', '1')

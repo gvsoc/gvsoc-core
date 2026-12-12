@@ -4,13 +4,14 @@
 #
 # Authors: Germain Haugou (germain.haugou@gmail.com)
 
-"""Timing model of a write-through data cache with a write buffer, on io_v2.
+"""Write-through data cache with a store buffer and a write buffer, on io_v2.
 
 The data memory side of a core such as CVA6 (its ``wt_dcache`` and the store buffer of its
-load/store unit), in front of the data port of the core. It holds no data: every access
-goes on, as it is, to the next level, which does the functional part and reports its
-latency; the model only computes when the access completes, and returns it as the latency
-of the request (``IO_REQ_DONE``, big-packet timing).
+load/store unit), in front of the data port of the core. The cache holds the data of its
+lines and the write buffer the one of the stores not yet written: the next level, and the
+other masters of it, see a store when the write buffer sends it, and the core keeps reading
+a line from the cache until it is invalidated. The timing is analytic: an access answers
+``IO_REQ_DONE`` with the latency the model computes (big-packet timing).
 """
 
 import gvsoc.systree
@@ -114,6 +115,10 @@ class WtDcacheConfig(Config):
         "Cycles added to the latency the next level reports for a write, up to its "
         "acknowledge"
     ))
+    ni_write_latency: int = cfg_field(default=0, dump=True, desc=(
+        "Same as write_latency, for a write to a non-idempotent region (device registers, "
+        "not behind the delays of the memory)"
+    ))
     write_free_delay: int = cfg_field(default=1, dump=True, desc=(
         "Cycles from the acknowledge of a write to its word being free in the write buffer"
     ))
@@ -128,12 +133,48 @@ class WtDcacheConfig(Config):
     lrsc_latency: int = cfg_field(default=0, dump=True, desc=(
         "Same as amo_latency, for a load-reserved or a store-conditional"
     ))
+    flush_on_fence: bool = cfg_field(default=False, dump=True, desc=(
+        "Flush the cache on every fence (CVA6 DcacheFlushOnFence), so that the core sees "
+        "the writes of the other masters after a fence"
+    ))
+    flush_on_fence_i: bool = cfg_field(default=False, dump=True, desc=(
+        "Flush the cache on every fence.i (CVA6 DcacheFlushOnFenceI)"
+    ))
 
 
 class WtDcache(gvsoc.systree.Component):
-    """Write-through data cache timing model (io_v2).
+    """Write-through data cache (io_v2).
 
-    The model follows the CVA6 ``wt_dcache`` and the store buffer of its load/store unit:
+    The model follows the CVA6 ``wt_dcache`` and the store buffer of its load/store unit.
+
+    Data:
+
+    - **Loads** get the data of the line, refilled from the next level on a miss, with the
+      bytes of the stores still in the write buffer over it. A load outside the cacheable
+      regions goes to the next level, and a load to a non-idempotent region only once the
+      write buffer is empty.
+    - **Stores** are written to the next level when the write buffer sends their word, and
+      update the line, if the cache holds it, when the write buffer frees the word. Stores
+      do not allocate lines (write-through, no write allocate).
+    - **Atomics** go to the next level once the write buffer is empty, and invalidate the
+      set of their line.
+    - **Flush** (``ctrl`` port): the write buffer is emptied, then every line invalidated,
+      one set per cycle. On a fence if ``flush_on_fence``, on a fence.i if
+      ``flush_on_fence_i``, on an explicit flush and when the cache is enabled again.
+      A fence.i always empties the write buffer at once, since the instruction fetch reads
+      the next level directly. A disabled cache sends every access to the next level.
+    - **Invalidation** (``inval`` port): the line holding the address is invalidated, e.g.
+      when another master writes it.
+    - **Backdoor** (gdb, semi-hosting, HTIF): the view of the core, the next level with the
+      lines and the write buffer over it; a backdoor write updates all three.
+
+    Simplifications: the functional part of a load is done when the core sends it, a load
+    to a non-idempotent region, an atomic or a fence.i sends the writes of the write buffer
+    at once instead of waiting for their cycle, and the timing of a store uses the latency
+    of the last access of the next level to its 256 MB region (its write is only sent later).
+    The next level must answer the refills synchronously.
+
+    Timing:
 
     - **Loads** are looked up one per cycle. A hit returns its data ``hit_latency`` cycles
       later. A miss, or a load outside the cacheable regions, goes through a single miss
@@ -151,14 +192,16 @@ class WtDcache(gvsoc.systree.Component):
     - **Loads and stores**: a load whose ``alias_mask`` bits match a store still in the
       store buffer waits for it to leave.
     - **Atomics** wait for the stores to drain and the miss unit to be free.
-    - **Drain**: the cycle at which every store is written is given on the ``drain`` wire
-      (``sync_back``), for a fence.
+    - **Drain**: the cycle at which every store is written and any flush is over is given
+      on the ``ctrl`` wire (``sync_back``), for a fence.
 
     A store finding the store buffer full answers with the latency until it can enter it:
     the core is expected to stall that long (``lsu_store_stall_on_latency``).
 
     Ports: ``input`` (io_v2 slave, from the core), ``output`` (io_v2 master, to the next
-    level), ``drain`` (``wire<int64_t>`` slave).
+    level), ``ctrl`` (``wire<int64_t>`` slave: commands of ``cache/dcache_ctrl.hpp`` with
+    ``sync``, the drain cycle with ``sync_back``), ``inval`` (``wire<uint64_t>`` slave:
+    address to invalidate).
     """
 
     def __init__(self, parent: gvsoc.systree.Component, name: str, config: WtDcacheConfig):
@@ -174,6 +217,11 @@ class WtDcache(gvsoc.systree.Component):
         """Binds the output port to the next level (io_v2)."""
         self.itf_bind('output', itf, signature=IoV2SingleReq())
 
-    def i_DRAIN(self) -> gvsoc.systree.SlaveItf:
-        """Returns the drain port: sync_back gives the cycle at which every store is written."""
-        return gvsoc.systree.SlaveItf(self, 'drain', signature='wire<int64_t>')
+    def i_CTRL(self) -> gvsoc.systree.SlaveItf:
+        """Returns the control port, from the core: fence, fence.i, flush, enable and disable
+        commands (sync), and the cycle at which every store is written (sync_back)."""
+        return gvsoc.systree.SlaveItf(self, 'ctrl', signature='wire<int64_t>')
+
+    def i_INVAL(self) -> gvsoc.systree.SlaveItf:
+        """Returns the invalidation port: the line holding the address is invalidated."""
+        return gvsoc.systree.SlaveItf(self, 'inval', signature='wire<uint64_t>')

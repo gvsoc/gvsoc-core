@@ -124,8 +124,13 @@ class RiscvConfig(Config):
     ))
     lsu_fence_stall: int = cfg_field(default=0, dump=True, desc=(
         "Cycles a fence costs once the accesses it waits for are done (CVA6: it flushes the "
-        "pipeline at commit). With the data_drain port bound, a fence also waits for the "
+        "pipeline at commit). With the dcache_ctrl port bound, a fence also waits for the "
         "cycle at which the stores are written, which the port gives."
+    ))
+    lsu_dcache_csr: int = cfg_field(default=0, fmt="hex", dump=True, desc=(
+        "Address of a CSR whose bit 0 enables the data cache behind the dcache_ctrl port "
+        "(CVA6 DCACHE, 0x7C1; it resets to 1). Clearing the bit disables the cache, setting "
+        "it again flushes and enables it. 0: no such CSR."
     ))
     irq_latency: int = cfg_field(default=0, dump=True, desc=(
         "Cycles from a change of the interrupt request input to the core seeing it, when it "

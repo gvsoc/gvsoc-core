@@ -753,18 +753,20 @@ class RiscvCommon(st.Component):
         """
         self.itf_bind('meminfo', itf, signature='wire<void *>')
 
-    def o_DATA_DRAIN(self, itf: gvsoc.systree.SlaveItf):
-        """Binds the port giving the cycle at which the stores of the data port are written.
+    def o_DCACHE_CTRL(self, itf: gvsoc.systree.SlaveItf):
+        """Binds the control port of the data cache behind the data port.
 
-        Optional, io_v2 LSU only. When bound, a fence waits for that cycle (see
+        Optional, io_v2 LSU only. The core sends on it its fences and fences.i, and the
+        writes of RiscvConfig.lsu_dcache_csr (commands of cache/dcache_ctrl.hpp), and a fence
+        waits for the cycle at which the stores are written, which the port gives (see
         RiscvConfig.lsu_fence_stall). It instantiates a port of type vp::WireMaster<int64_t>.
 
         Parameters
         ----------
         itf: gvsoc.systree.SlaveItf
-            The drain port of the data memory, e.g. cache.wt_dcache WtDcache.i_DRAIN()
+            The control port of the data cache, e.g. cache.wt_dcache WtDcache.i_CTRL()
         """
-        self.itf_bind('data_drain', itf, signature='wire<int64_t>')
+        self.itf_bind('dcache_ctrl', itf, signature='wire<int64_t>')
 
     def o_TIME(self, itf: gvsoc.systree.SlaveItf):
         self.itf_bind('time', itf, signature='wire<uint64_t>')

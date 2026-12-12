@@ -182,9 +182,13 @@ public:
     uint32_t pending_addr_buffer_id;
 
     vp::IoMaster data{&LsuV2::data_retry, &LsuV2::data_response};
-    // Optional: gives the cycle at which the stores sent on the data port are written, for
-    // a fence to wait for it (RiscvConfig.lsu_fence_stall)
-    vp::WireMaster<int64_t> data_drain;
+    // Optional: control port of the data cache behind the data port. Fences, fences.i and
+    // the DCACHE CSR send their commands on it (cache/dcache_ctrl.hpp), and it gives the
+    // cycle at which the stores sent on the data port are written, for a fence to wait for
+    // it (RiscvConfig.lsu_fence_stall)
+    vp::WireMaster<int64_t> dcache_ctrl;
+    // A fence.i: the data cache writes its stores, which the instruction fetch must see
+    void fence_i();
 
 protected:
     // Allocate a request. Returns NULL if no entry is free and the core

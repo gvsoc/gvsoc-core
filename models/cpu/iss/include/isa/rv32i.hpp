@@ -727,6 +727,10 @@ static inline iss_reg_t fence_i_exec(Iss *iss, iss_insn_t *insn, iss_reg_t pc)
     // We have to get the next pc now as we can't access insn aymore after the cache flush
     iss_reg_t next_pc = iss_insn_next(iss, insn, pc);
 
+#if defined(CONFIG_GVSOC_ISS_V2) && defined(CONFIG_GVSOC_ISS_LSU_V2)
+    // The stores held by the data cache must reach the memory the fetch reads
+    iss->lsu.fence_i();
+#endif
     iss->exec.icache_flush();
 
     return next_pc;

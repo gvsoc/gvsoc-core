@@ -13,6 +13,7 @@
 #include <vp/vp.hpp>
 #include <vp/signal.hpp>
 #include <vp/memcheck.hpp>
+#include <cache/dcache_ctrl.hpp>
 
 LsuV2::LsuV2(Iss &iss)
     : iss(iss),
@@ -30,7 +31,22 @@ LsuV2::LsuV2(Iss &iss)
     // data's retry/resp callbacks are passed via the in-class initializer
     // of the IoMaster member; no set_retry_meth/set_resp_meth needed in v2.
     this->iss.new_master_port("data", &this->data, (vp::Block *)this);
-    this->iss.new_master_port("data_drain", &this->data_drain, (vp::Block *)this);
+    this->iss.new_master_port("dcache_ctrl", &this->dcache_ctrl, (vp::Block *)this);
+
+    // The CSR enabling the data cache (CVA6 DCACHE)
+    if (iss.cfg.lsu_dcache_csr != 0)
+    {
+        CsrReg *csr = new CsrReg();
+        this->iss.csr.declare_csr(csr, "dcache", iss.cfg.lsu_dcache_csr, 1);
+        csr->register_callback([this, csr](iss_insn_t *insn, bool is_write, iss_reg_t &value)
+        {
+            if (is_write && this->dcache_ctrl.is_bound() && ((value ^ csr->value) & 1))
+            {
+                this->dcache_ctrl.sync((value & 1) ? DCACHE_CTRL_ENABLE : DCACHE_CTRL_DISABLE);
+            }
+            return true;
+        });
+    }
 
 #ifdef CONFIG_GVSOC_ISS_MEMORY
     this->iss.new_master_port("meminfo", &this->meminfo, (vp::Block *)this);
@@ -181,6 +197,14 @@ bool LsuV2::data_req_phys(iss_insn_t *insn, iss_addr_t phys_addr, int size,
     return false;
 }
 
+void LsuV2::fence_i()
+{
+    if (this->dcache_ctrl.is_bound())
+    {
+        this->dcache_ctrl.sync(DCACHE_CTRL_FENCE_I);
+    }
+}
+
 bool LsuV2::fence()
 {
     if (this->nb_pending_accesses == 0)
@@ -189,10 +213,11 @@ bool LsuV2::fence()
 
         // The fence is over once the stores are written, then costs lsu_fence_stall
         int64_t stall = this->iss.cfg.lsu_fence_stall;
-        if (this->data_drain.is_bound())
+        if (this->dcache_ctrl.is_bound())
         {
+            this->dcache_ctrl.sync(DCACHE_CTRL_FENCE);
             int64_t drained = 0;
-            this->data_drain.sync_back(&drained);
+            this->dcache_ctrl.sync_back(&drained);
             int64_t now = this->iss.clock.get_cycles();
             if (drained > now)
             {

@@ -519,12 +519,24 @@ bool PrefetchSingleLine::fetch(iss_reg_t addr)
         // loop end (hwloop_target_i) and keeps both words of an instruction
         // split over two, so it is there when the core gets to it, as if
         // reached in sequence.
+        // Only when the loop ends with a compressed instruction in the upper
+        // half of a word does the jump back cost a cycle: the prefetch buffer
+        // learns that the instruction is compressed when its word comes in,
+        // too late to jump, and jumps one cycle later, emptying the fetch
+        // stage as a branch (HWLP_UNALIGNED_COMPRESSED).
         this->hwloop_jumped = false;
         if (this->fetch_width && this->fetch_jumped && prev != NULL &&
             this->iss.hwloop.is_loop_jump(prev->addr, addr))
         {
             this->fetch_jumped = false;
             this->hwloop_jumped = true;
+            if ((prev->opcode & 0x3) != 0x3 && (prev->addr & 0x2))
+            {
+                this->trace.msg(vp::Trace::LEVEL_TRACE, "Hardware loop ending with a "
+                    "compressed instruction in the upper half of a word, one more cycle "
+                    "(end: 0x%lx)\n", (unsigned long)prev->addr);
+                this->iss.exec.stall_cycles_inc(1);
+            }
         }
         this->fetch_after_compressed = prev != NULL && addr == prev->addr + 2 &&
             (prev->opcode & 0x3) != 0x3;

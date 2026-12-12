@@ -163,7 +163,9 @@ class RiscvConfig(Config):
         "such words also costs one more cycle when it is reached by a jump, even inside one "
         "line (RI5CY with a 32-bit instruction port: the second word is asked for once the "
         "first is in), but not when reached by the jump back of a hardware loop (the loop "
-        "start is prefetched while the loop end is fetched). 0 (default): the prefetch line size."
+        "start is prefetched while the loop end is fetched); that jump costs one cycle only "
+        "when the loop ends with a compressed instruction in the upper half of a word. "
+        "0 (default): the prefetch line size."
     ))
     scoreboard_waw_after_writeback: bool = cfg_field(default=False, dump=True, desc=(
         "True if an instruction which writes a register without reading it does not wait for a "

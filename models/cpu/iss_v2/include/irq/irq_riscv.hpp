@@ -69,6 +69,21 @@ public:
     static void mei_sync(vp::Block *__this, bool value);
     static void sei_sync(vp::Block *__this, bool value);
     static void external_irq_sync(vp::Block *__this, bool value, int id);
+    // Sets an interrupt line in mip. With CONFIG_GVSOC_ISS_IRQ_DELAY, the line reaches mip
+    // that many cycles later, raised or lowered (the registers on the way and the
+    // commit-time taking of a core like CVA6).
+    void line_set(int id, bool value);
+#ifdef CONFIG_GVSOC_ISS_IRQ_DELAY
+    static void line_delay_handler(vp::Block *__this, vp::ClockEvent *event);
+    struct DelayedLine
+    {
+        int64_t cycle;
+        int id;
+        bool value;
+    };
+    std::vector<DelayedLine> delayed_lines;
+    vp::ClockEvent line_delay_event;
+#endif
 
     Iss &iss;
 

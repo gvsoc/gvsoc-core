@@ -290,6 +290,7 @@ void ExecInOrder::exec_instr_check_all(vp::Block *__this, vp::ClockEvent *event)
         _this->has_exception = false;
     }
 
+#if !defined(CONFIG_GVSOC_ISS_IRQ_AFTER_FETCH)
     // Switch back to optimize instruction handler only
     // if HW counters are disabled as they are checked with the slow handler
     if (_this->can_switch_to_fast_mode())
@@ -305,6 +306,7 @@ void ExecInOrder::exec_instr_check_all(vp::Block *__this, vp::ClockEvent *event)
     {
         _this->skip_irq_check = false;
     }
+#endif
 
     // Leave now in case the core is retained and we are only executing tasks
     if (_this->handle_tasks()) return;
@@ -315,6 +317,24 @@ void ExecInOrder::exec_instr_check_all(vp::Block *__this, vp::ClockEvent *event)
     if (iss->prefetch.fetch(pc))
 #endif
     {
+#if defined(CONFIG_GVSOC_ISS_IRQ_AFTER_FETCH)
+        // An interrupt is taken on an instruction ready to go (CVA6 takes it at commit): not
+        // while the fetch of the instruction is still pending, e.g. after an xret
+        if (!_this->skip_irq_check)
+        {
+            if (_this->iss.irq.check()) return;
+        }
+        else
+        {
+            _this->skip_irq_check = false;
+        }
+
+        // Back to the fast handler only once the interrupts were checked
+        if (_this->can_switch_to_fast_mode())
+        {
+            _this->switch_to_fast_mode();
+        }
+#endif
         iss_insn_t *insn = iss->insn_cache.get_insn(pc);
         if (insn == NULL) return;
 

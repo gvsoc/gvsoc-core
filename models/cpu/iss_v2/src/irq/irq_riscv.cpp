@@ -23,6 +23,9 @@
 
 IrqRiscv::IrqRiscv(Iss &iss)
     : iss(iss)
+#ifdef CONFIG_GVSOC_ISS_IRQ_DELAY
+    , line_delay_event(&iss, &IrqRiscv::line_delay_handler)
+#endif
 {
     iss.traces.new_trace("irq", &this->trace, vp::DEBUG);
 
@@ -69,6 +72,10 @@ void IrqRiscv::reset(bool active)
     {
         this->irq_enable.set(0);
         this->req_irq = -1;
+#ifdef CONFIG_GVSOC_ISS_IRQ_DELAY
+        this->delayed_lines.clear();
+        this->line_delay_event.cancel();
+#endif
         this->req_debug = false;
         this->debug_handler = this->iss.exception.debug_handler_addr;
     }
@@ -79,40 +86,70 @@ void IrqRiscv::reset(bool active)
     }
 }
 
+void IrqRiscv::line_set(int id, bool value)
+{
+#ifdef CONFIG_GVSOC_ISS_IRQ_DELAY
+    this->delayed_lines.push_back({this->iss.clock.get_cycles() + CONFIG_GVSOC_ISS_IRQ_DELAY,
+        id, value});
+    this->line_delay_event.enqueue(CONFIG_GVSOC_ISS_IRQ_DELAY);
+    return;
+#endif
+    this->iss.csr.mip.value =  (this->iss.csr.mip.value & ~((iss_reg_t)1 << id)) |
+        ((iss_reg_t)value << id);
+    this->check_interrupts();
+}
+
+#ifdef CONFIG_GVSOC_ISS_IRQ_DELAY
+void IrqRiscv::line_delay_handler(vp::Block *__this, vp::ClockEvent *event)
+{
+    Iss *iss = (Iss *)__this;
+    IrqRiscv *_this = &iss->irq;
+    int64_t now = iss->clock.get_cycles();
+    // In the order the lines changed, all with the same delay
+    auto &lines = _this->delayed_lines;
+    while (!lines.empty() && lines.front().cycle <= now)
+    {
+        DelayedLine &line = lines.front();
+        iss->csr.mip.value = (iss->csr.mip.value & ~((iss_reg_t)1 << line.id)) |
+            ((iss_reg_t)line.value << line.id);
+        lines.erase(lines.begin());
+    }
+    if (!lines.empty())
+    {
+        _this->line_delay_event.enqueue(lines.front().cycle - now);
+    }
+    _this->check_interrupts();
+}
+#endif
+
 void IrqRiscv::external_irq_sync(vp::Block *__this, bool value, int id)
 {
     IrqRiscv *_this = (IrqRiscv *)__this;
-    _this->iss.csr.mip.value =  (_this->iss.csr.mip.value & ~(1<<id)) | (value << id);
-    _this->check_interrupts();
+    _this->line_set(id, value);
 }
 
 void IrqRiscv::msi_sync(vp::Block *__this, bool value)
 {
     IrqRiscv *_this = (IrqRiscv *)__this;
-    _this->iss.csr.mip.value =  (_this->iss.csr.mip.value & ~(1<<IRQ_M_SOFT)) | (value << IRQ_M_SOFT);
-    _this->check_interrupts();
+    _this->line_set(IRQ_M_SOFT, value);
 }
 
 void IrqRiscv::mti_sync(vp::Block *__this, bool value)
 {
     IrqRiscv *_this = (IrqRiscv *)__this;
-    _this->iss.csr.mip.value =  (_this->iss.csr.mip.value & ~(1<<IRQ_M_TIMER)) | (value << IRQ_M_TIMER);
-
-    _this->check_interrupts();
+    _this->line_set(IRQ_M_TIMER, value);
 }
 
 void IrqRiscv::mei_sync(vp::Block *__this, bool value)
 {
     IrqRiscv *_this = (IrqRiscv *)__this;
-    _this->iss.csr.mip.value =  (_this->iss.csr.mip.value & ~(1<<IRQ_M_EXT)) | (value << IRQ_M_EXT);
-    _this->check_interrupts();
+    _this->line_set(IRQ_M_EXT, value);
 }
 
 void IrqRiscv::sei_sync(vp::Block *__this, bool value)
 {
     IrqRiscv *_this = (IrqRiscv *)__this;
-    _this->iss.csr.mip.value =  (_this->iss.csr.mip.value & ~(1<<IRQ_S_EXT)) | (value << IRQ_S_EXT);
-    _this->check_interrupts();
+    _this->line_set(IRQ_S_EXT, value);
 }
 
 bool IrqRiscv::mideleg_access(iss_insn_t *insn, bool is_write, iss_reg_t &value)

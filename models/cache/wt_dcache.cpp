@@ -101,6 +101,14 @@ private:
         int64_t free_at;
         // Its data, while it holds a word
         WbData *data;
+        // The writes reserved for the word since all its writes were last sent, in order,
+        // with the dirty bytes each carries; the last one is at sent_at
+        struct Tx
+        {
+            int64_t send;
+            uint64_t mask;
+        };
+        std::vector<Tx> chain;
     };
 
     // A write of the write buffer to the next level, sent at its cycle: the bytes of mask
@@ -141,6 +149,12 @@ private:
     // Write of a word sent at the earliest at `earliest`: allocates a write in flight, and
     // returns the cycle it is sent
     int64_t write_send(int64_t earliest, int64_t write_cycles);
+    // The bytes of mask one write carries (write_chunks)
+    uint64_t write_chunk(uint64_t mask);
+    // Merges the bytes of mask into the writes of the entry not sent at leave, and
+    // returns the cycle of the first of them
+    int64_t write_chain_merge(WbEntry &entry, uint64_t mask, int64_t leave,
+        int64_t write_cycles);
     // Number of writes in flight at `cycle`, the earliest end among them, and whether one is
     // sent at that cycle
     int writes_in_flight(int64_t cycle, int64_t *first_end, bool *sent_there);
@@ -315,7 +329,12 @@ void WtDcache::reset(bool active)
         this->last_sb_leave = -1;
         for (WbEntry &entry : this->wbuffer)
         {
-            entry = {0, 0, 0, 0, nullptr};
+            entry.word = 0;
+            entry.sent_at = 0;
+            entry.ack_at = 0;
+            entry.free_at = 0;
+            entry.data = nullptr;
+            entry.chain.clear();
         }
         this->write_txs_flight.clear();
         this->last_ni_send = -1;
@@ -810,7 +829,87 @@ int64_t WtDcache::write_send(int64_t earliest, int64_t write_cycles)
     }
 
     flight.push_back({send, send + write_cycles + this->cfg.write_tx_turnaround});
+    this->trace.msg(vp::Trace::LEVEL_TRACE, "Write slot (earliest: %ld, send: %ld, end: %ld)\n",
+        earliest, send, send + write_cycles + this->cfg.write_tx_turnaround);
     return send;
+}
+
+
+uint64_t WtDcache::write_chunk(uint64_t mask)
+{
+    // A naturally aligned block of 2 bytes or more goes in one write, else the lowest byte
+    for (int size = this->word_size; size >= 2; size /= 2)
+    {
+        uint64_t block = size >= 64 ? ~(uint64_t)0 : (((uint64_t)1 << size) - 1);
+        for (int offset = 0; offset < this->word_size; offset += size)
+        {
+            if (mask == block << offset)
+            {
+                return mask;
+            }
+        }
+    }
+    return mask & (~mask + 1);
+}
+
+
+int64_t WtDcache::write_chain_merge(WbEntry &entry, uint64_t mask, int64_t leave,
+    int64_t write_cycles)
+{
+    auto &chain = entry.chain;
+
+    // Forget the writes already sent: the first one left is the next to go
+    size_t first = 0;
+    while (first + 1 < chain.size() && chain[first].send <= leave)
+    {
+        first++;
+    }
+    chain.erase(chain.begin(), chain.begin() + first);
+
+    if (!this->cfg.write_chunks)
+    {
+        chain[0].mask |= mask;
+        return chain[0].send;
+    }
+
+    // The bytes not sent yet, and the writes after the next one, to decompose again
+    uint64_t unsent = mask;
+    auto &flight = this->write_txs_flight;
+    int64_t tx_cycles = write_cycles + this->cfg.write_tx_turnaround;
+    for (size_t i = 0; i < chain.size(); i++)
+    {
+        unsent |= chain[i].mask;
+        if (i > 0)
+        {
+            auto it = std::find(flight.begin(), flight.end(),
+                std::make_pair(chain[i].send, chain[i].send + tx_cycles));
+            if (it != flight.end())
+            {
+                this->trace.msg(vp::Trace::LEVEL_TRACE, "Write slot released (send: %ld)\n",
+                    chain[i].send);
+                flight.erase(it);
+            }
+        }
+    }
+    chain.resize(1);
+
+    // One write per chunk, each once the previous one is acknowledged
+    uint64_t chunk = this->write_chunk(unsent);
+    chain[0].mask = chunk;
+    unsent &= ~chunk;
+    while (unsent)
+    {
+        chunk = this->write_chunk(unsent);
+        unsent &= ~chunk;
+        int64_t send = this->write_send(chain.back().send + write_cycles +
+            this->cfg.write_free_delay, write_cycles);
+        chain.push_back({send, chunk});
+    }
+
+    entry.sent_at = chain.back().send;
+    entry.ack_at = entry.sent_at + write_cycles;
+    entry.free_at = entry.ack_at + this->cfg.write_free_delay;
+    return chain[0].send;
 }
 
 
@@ -881,6 +980,8 @@ int64_t WtDcache::store_word(uint64_t addr, uint8_t *bytes, int size, int64_t no
         }
     }
 
+    // The cycle of the write carrying the data of the store to the next level
+    int64_t data_send;
     if (hit != nullptr)
     {
         if (hit->sent_at <= leave)
@@ -890,6 +991,15 @@ int64_t WtDcache::store_word(uint64_t addr, uint8_t *bytes, int size, int64_t no
                 write_cycles);
             hit->ack_at = hit->sent_at + write_cycles;
             hit->free_at = hit->ack_at + this->cfg.write_free_delay;
+            hit->chain.clear();
+            hit->chain.push_back({hit->sent_at, mask});
+            data_send = hit->sent_at;
+        }
+        else
+        {
+            // Merged into the writes not sent yet. Its data goes with the first one: the
+            // next level gets every byte, in order, the timing being that of the chain.
+            data_send = this->write_chain_merge(*hit, mask, leave, write_cycles);
         }
     }
     else
@@ -906,6 +1016,9 @@ int64_t WtDcache::store_word(uint64_t addr, uint8_t *bytes, int size, int64_t no
         }
         entry->ack_at = entry->sent_at + write_cycles;
         entry->free_at = entry->ack_at + this->cfg.write_free_delay;
+        entry->chain.clear();
+        entry->chain.push_back({entry->sent_at, mask});
+        data_send = entry->sent_at;
 
         // Its data is new: the one of the word it held, if any, lives on until freed
         entry->data = nullptr;
@@ -941,14 +1054,14 @@ int64_t WtDcache::store_word(uint64_t addr, uint8_t *bytes, int size, int64_t no
 
     // The write sent at that cycle, or a new one, at its place in the cycle order
     auto tx = this->write_txs.end();
-    while (tx != this->write_txs.begin() && (tx - 1)->cycle >= hit->sent_at)
+    while (tx != this->write_txs.begin() && (tx - 1)->cycle >= data_send)
     {
         tx--;
     }
-    if (tx == this->write_txs.end() || tx->cycle != hit->sent_at)
+    if (tx == this->write_txs.end() || tx->cycle != data_send)
     {
         tx = this->write_txs.insert(tx, WriteTx());
-        tx->cycle = hit->sent_at;
+        tx->cycle = data_send;
         tx->word = word;
         tx->mask = 0;
     }
@@ -969,7 +1082,8 @@ int64_t WtDcache::store_word(uint64_t addr, uint8_t *bytes, int size, int64_t no
     }
 
     this->trace.msg(vp::Trace::LEVEL_TRACE, "Store (addr: 0x%lx, size: %d, enter: %ld, "
-        "leave: %ld, send: %ld)\n", addr, size, enter, leave, hit->sent_at);
+        "leave: %ld, send: %ld, last send: %ld)\n", addr, size, enter, leave, data_send,
+        hit->sent_at);
 
     return enter - now;
 }

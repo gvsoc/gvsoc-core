@@ -119,6 +119,13 @@ class WtDcacheConfig(Config):
         "Same as write_latency, for a write to a non-idempotent region (device registers, "
         "not behind the delays of the memory)"
     ))
+    write_chunks: bool = cfg_field(default=False, dump=True, desc=(
+        "True if a write of the write buffer carries one naturally aligned chunk of the "
+        "dirty bytes of its word (all of them, an aligned half or an aligned pair, else only "
+        "the lowest one), the next chunk being sent after its acknowledge (CVA6 "
+        "wt_dcache_wbuffer: toSize64 and txblock). False (default): one write carries "
+        "every dirty byte."
+    ))
     write_free_delay: int = cfg_field(default=1, dump=True, desc=(
         "Cycles from the acknowledge of a write to its word being free in the write buffer"
     ))

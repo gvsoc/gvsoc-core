@@ -48,6 +48,26 @@ inline bool Mmu::insn_virt_to_phys(iss_addr_t virt_addr, iss_addr_t &phys_addr)
     return virt_to_phys_miss(virt_addr, phys_addr, use_mem_array);
 }
 
+inline bool Mmu::insn_virt_to_phys_probe(iss_addr_t virt_addr, iss_addr_t &phys_addr)
+{
+    iss_addr_t tag = virt_addr >> MMU_PGSHIFT;
+    int index = tag & MMU_TLB_ENTRIES_MASK;
+
+    if (this->tlb_insn_tag[index] == tag)
+    {
+        phys_addr = virt_addr + this->tlb_insn_phys_addr[index];
+        return false;
+    }
+
+    if (this->iss.core.mode_get() == PRIV_M || this->mode == MMU_MODE_OFF)
+    {
+        phys_addr = virt_addr;
+        return false;
+    }
+
+    return true;
+}
+
 inline bool Mmu::load_virt_to_phys(iss_addr_t virt_addr, iss_addr_t &phys_addr, bool &use_mem_array)
 {
     iss_addr_t tag = virt_addr >> MMU_PGSHIFT;

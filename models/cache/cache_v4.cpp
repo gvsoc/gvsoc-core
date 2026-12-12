@@ -167,6 +167,8 @@ private:
 
     // io_v2 callbacks
     static vp::IoReqStatus input_req(vp::Block *__this, vp::IoReq *req);
+    static vp::IoReqStatus probe_req(vp::Block *__this, vp::IoReq *req);
+    static vp::IoReqStatus fill_req(vp::Block *__this, vp::IoReq *req);
     static vp::IoRespAck refill_resp(vp::Block *__this, vp::IoReq *req);
     static void refill_retry(vp::Block *__this, vp::IoRetryChannel);
 
@@ -220,6 +222,10 @@ private:
 
     // io_v2 ports — method pointers are passed at construction.
     vp::IoSlave  input_itf{&Cache::input_req};
+    // Looks the cache up without changing it, see probe_req
+    vp::IoSlave  probe_itf{&Cache::probe_req};
+    // Refills a line without timing, see fill_req
+    vp::IoSlave  fill_itf{&Cache::fill_req};
     vp::IoMaster refill_itf{&Cache::refill_retry, &Cache::refill_resp};
 
     // Side-band wire ports
@@ -269,6 +275,8 @@ private:
     // fold a previous refill's in-flight window into subsequent synchronous
     // hits/misses so the CPU sees the serialised latency.
     int64_t refill_timestamp = -1;
+    // Cycles the last synchronous refill took, what a probe missing the cache is answered
+    int64_t last_refill_cost = -1;
 
     // Pseudo-random LFSR state for replacement policy
     uint8_t lru_out = 0;
@@ -329,6 +337,8 @@ Cache::Cache(vp::ComponentConf &config)
 
     // io_v2 slave/master ports (methods bound in-class above).
     this->new_slave_port("input", &this->input_itf);
+    this->new_slave_port("probe", &this->probe_itf);
+    this->new_slave_port("fill", &this->fill_itf);
     this->new_master_port("refill", &this->refill_itf);
 
     // Side-band wires
@@ -395,6 +405,7 @@ void Cache::reset(bool active)
         this->refill_retry_pending = false;
         this->input_needs_retry = false;
         this->refill_timestamp = -1;
+        this->last_refill_cost = -1;
         this->delayed_resps.clear();
         this->delayed_resp_event.cancel();
         this->prefetch_wanted = false;
@@ -835,7 +846,8 @@ cache_line_t *Cache::refill(int line_index, unsigned int addr, unsigned int tag,
     }
     // get_full_latency() so a bandwidth router on the refill path contributes
     // its (max-combined) transfer time, not just the head latency.
-    latency += r->get_full_latency() + this->cfg.refill_latency;
+    this->last_refill_cost = r->get_full_latency() + this->cfg.refill_latency;
+    latency += this->last_refill_cost;
 
     this->refill_timestamp = now + latency;
     this->refill_event_clear_event.enqueue(latency);
@@ -931,6 +943,99 @@ cache_line_t *Cache::get_line(vp::IoReq *req, unsigned int *line_index,
         line++;
     }
     return nullptr;
+}
+
+
+vp::IoReqStatus Cache::probe_req(vp::Block *__this, vp::IoReq *req)
+{
+    // A read which neither refills nor touches the replacement state, for a master which
+    // wants to know what an access would find, e.g. a core frontend fetching on a path it
+    // then kills. A hit returns the data, with the cycles left until the line is there if
+    // it is being refilled; a miss is answered IO_RESP_INVALID with no data and the cycles
+    // the last refill took, as the latency the refill of this line would have.
+    Cache *_this = (Cache *)__this;
+    unsigned int line_index, tag, line_offset;
+    cache_line_t *line = _this->enabled ?
+        _this->get_line(req, &line_index, &tag, &line_offset) : nullptr;
+
+    if (line == nullptr)
+    {
+        req->set_resp_status(vp::IO_RESP_INVALID);
+        req->inc_latency(_this->last_refill_cost >= 0 ? _this->last_refill_cost :
+            _this->cfg.refill_latency);
+        return vp::IO_REQ_DONE;
+    }
+
+    int64_t now = _this->clock.get_cycles();
+    if (now < line->timestamp)
+    {
+        req->inc_latency(line->timestamp - now);
+    }
+    if (req->get_data() && line_offset + req->get_size() <= _this->cfg.line_size)
+    {
+        memcpy(req->get_data(), &line->data[line_offset], req->get_size());
+    }
+    return vp::IO_REQ_DONE;
+}
+
+
+vp::IoReqStatus Cache::fill_req(vp::Block *__this, vp::IoReq *req)
+{
+    // Refills the line of the request if it is not in the cache, as a refill which already
+    // completed: the master gets no latency and the refill timeline of the demand misses is
+    // not delayed. For a master modelling a refill which ended while it was not looking,
+    // e.g. a fetch on a mispredicted path whose miss returned before the redirect. The refill
+    // port is used for the data (as a prefetch); nothing happens if a refill is in flight.
+    Cache *_this = (Cache *)__this;
+    unsigned int line_index, tag, line_offset;
+
+    if (!_this->enabled || _this->multi || _this->pending_refill.get() ||
+        _this->get_line(req, &line_index, &tag, &line_offset) != nullptr)
+    {
+        return vp::IO_REQ_DONE;
+    }
+
+    uint64_t addr = req->get_addr();
+    unsigned int way = _this->get_refill_way(line_index);
+    cache_line_t *line = &_this->lines[line_index * _this->cfg.ways + way];
+    uint32_t full_addr = ((addr & ~((1U << _this->line_size_bits) - 1))
+                          << _this->cfg.refill_shift) + _this->cfg.refill_offset;
+
+    _this->trace.msg(vp::Trace::LEVEL_DEBUG,
+        "Filling line (addr: 0x%x, index: %d, way: %d)\n", full_addr, line_index, way);
+
+    line->tag_event.event((uint8_t *)&full_addr);
+    // Not valid while its data is replaced
+    line->tag = -1;
+
+    vp::IoReq *r = &_this->prefetch_req;
+    r->prepare();
+    r->is_first = true;
+    r->is_last = true;
+    r->burst_id = -1;
+    r->set_addr(full_addr);
+    r->set_is_write(false);
+    r->set_size(1U << _this->line_size_bits);
+    r->set_data(line->data);
+
+    vp::IoReqStatus st = _this->refill_itf.req(r);
+
+    if (st == vp::IO_REQ_GRANTED)
+    {
+        // Completed as a prefetch, see refill_resp
+        _this->refill_line = line;
+        _this->refill_tag = tag;
+        _this->pending_refill.set(1);
+        _this->pending_is_prefetch = true;
+    }
+    else if (st == vp::IO_REQ_DONE)
+    {
+        line->tag = tag;
+        line->prefetched = false;
+        line->timestamp = -1;
+    }
+
+    return vp::IO_REQ_DONE;
 }
 
 

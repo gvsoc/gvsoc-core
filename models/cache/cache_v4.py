@@ -429,6 +429,28 @@ class Cache(Component):
         """
         return SlaveItf(self, 'input', signature=IoV2SingleReq())
 
+    def i_PROBE(self) -> SlaveItf:
+        """Returns the probe slave port.
+
+        A read on this port looks the cache up without refilling it or touching the
+        replacement state: a hit returns the data (with the cycles left if its line is
+        being refilled), a miss is answered IO_RESP_INVALID with no data and the cycles of
+        the last refill as latency. For a master modelling accesses that are cancelled
+        before they complete, such as a core frontend fetching on a mispredicted path.
+        """
+        return SlaveItf(self, 'probe', signature=IoV2SingleReq())
+
+    def i_FILL(self) -> SlaveItf:
+        """Returns the fill slave port.
+
+        A request on this port refills its line if it is not in the cache, as a refill
+        which already completed: no latency for the master, and the demand refills are not
+        delayed. The data comes through the refill port; nothing is done while a refill is
+        in flight. For a master modelling a refill which returned while it was not looking,
+        such as a miss on a mispredicted path which returned before the redirect.
+        """
+        return SlaveItf(self, 'fill', signature=IoV2SingleReq())
+
     def i_FLUSH(self) -> SlaveItf:
         """Returns the flush slave port.
 

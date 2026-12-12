@@ -106,6 +106,9 @@ public:
     void reset(bool active);
 
     inline bool insn_virt_to_phys(iss_addr_t virt_addr, iss_addr_t &phys_addr);
+    // Translation of a fetch address without any side effect (no walk, no TLB update): true
+    // if it is not known without a walk
+    inline bool insn_virt_to_phys_probe(iss_addr_t virt_addr, iss_addr_t &phys_addr);
     inline bool load_virt_to_phys(iss_addr_t virt_addr, iss_addr_t &phys_addr, bool &use_mem_array);
     inline bool store_virt_to_phys(iss_addr_t virt_addr, iss_addr_t &phys_addr, bool &use_mem_array);
     bool virt_to_phys_miss(iss_addr_t virt_addr, iss_addr_t &phys_addr, bool &use_mem_array);

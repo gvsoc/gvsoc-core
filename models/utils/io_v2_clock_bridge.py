@@ -48,6 +48,10 @@ class IoV2ClockBridgeConfig(Config):
         "Source-side cycles of each crossing, 0 for the plain sync-only bridge"))
     k_dst_per_dir: int = cfg_field(default=0, desc=(
         "Destination-side cycles of each crossing, 0 for the plain sync-only bridge"))
+    k_dst_resp: int = cfg_field(default=-1, desc=(
+        "Destination-side cycles of the crossing of the responses (in the "
+        "master's clock domain), for a CDC whose two sides do not synchronize "
+        "with the same number of stages; -1: k_dst_per_dir"))
     depth: int = cfg_field(default=1, desc="Number of requests in flight in each direction")
     axi_channels: bool = cfg_field(default=False, desc=(
         "Reads and writes cross apart, each with its own FIFO"))
@@ -63,12 +67,14 @@ class IoV2ClockBridge(Component):
     def __init__(self, parent: Component, name: str, *,
                  k_src_per_dir: int | None = None,
                  k_dst_per_dir: int | None = None,
+                 k_dst_resp: int = -1,
                  depth: int | None = None,
                  axi_channels: bool = False,
                  signature: Signature = None):
         super().__init__(parent, name, config=IoV2ClockBridgeConfig(
             k_src_per_dir=k_src_per_dir if k_src_per_dir is not None else self._DEFAULT_K_SRC,
             k_dst_per_dir=k_dst_per_dir if k_dst_per_dir is not None else self._DEFAULT_K_DST,
+            k_dst_resp=k_dst_resp,
             depth=depth if depth is not None else self._DEFAULT_DEPTH,
             axi_channels=axi_channels))
         self._port_signature = signature

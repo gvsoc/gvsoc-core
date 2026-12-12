@@ -80,6 +80,15 @@ class LogIcoConfig(Config):
         "alternates between the channels on every grant, and elects in a channel with a "
         "binary tree whose node choices come from a counter of the grants of the channel"
     ))
+    rr_arb_tree: bool = cfg_field(default=False, dump=True, desc=(
+        "Arbitration of the common_cells rr_arb_tree with FairArb (PULP tcdm_interconnect "
+        "xbar) instead of the plain round-robin. Each bank elects with a binary tree over "
+        "the inputs, padded to a power of two, whose node choices are the bits of a "
+        "priority index (most significant at the root); on every grant the index moves to "
+        "the first requesting input above it, or else to the lowest requesting one. The "
+        "index then points to the input just granted when it was alone, which keeps "
+        "winning while it requests"
+    ))
     test_and_set_bit: int = cfg_field(default=-1, dump=True, desc=(
         "Address bit of the test-and-set alias of the banks (-1: none). A read with it "
         "set keeps its bank busy the next cycle, which stores the lock and grants "

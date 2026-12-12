@@ -23,7 +23,7 @@
  *
  *       fwd_src (master_clk, k_src cycles) β†’ fwd_dst (slave_clk, k_dst)
  *       out.req β€” downstream slave β€” resp
- *       rev_src (slave_clk, k_src) β†’ rev_dst (master_clk, k_dst) β†’ in.resp
+ *       rev_src (slave_clk, k_src) β†’ rev_dst (master_clk, k_dst_resp) β†’ in.resp
  *
  *     Each stage has its own FIFO of pending transactions ordered by
  *     absolute cycle deadline in its clock engine, and its own
@@ -31,6 +31,9 @@
  *     domain events are enqueued directly on the slave engine, so
  *     frequency changes are tracked structurally β€” the engine maps cycles
  *     to wall time, not the bridge.
+ *
+ *     k_dst_resp is k_dst unless the two sides of the CDC synchronize
+ *     with different numbers of stages (k_dst_resp config, -1: k_dst).
  *
  *     `depth` caps the total in-flight across the four stages. depth=1 is
  *     strictly serial; depth>1 lets FIFO kinds pipeline.
@@ -199,6 +202,10 @@ private:
 
     int k_src_per_dir = 0;
     int k_dst_per_dir = 0;
+    // Destination-side cycles of the response crossing (rev_dst), which
+    // synchronizes in the master's domain: k_dst_per_dir unless the config
+    // gives the two sides different synchronizer depths (k_dst_resp)
+    int k_dst_resp = 0;
     int depth = 1;
     // Reads and writes cross apart, each with its `depth` of requests (see
     // the class comment). Off: a single FIFO for both, requests and

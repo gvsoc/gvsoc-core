@@ -125,6 +125,9 @@ struct BurstEntry
     // The burst is counted in its input's bursts in flight to one output
     // (axi_id_ordering)
     bool counted_on_id = false;
+    // The burst is counted in its output's bursts in flight of one input
+    // (single_id_outputs)
+    bool counted_on_single_id = false;
 };
 
 class OutputPort
@@ -180,6 +183,10 @@ public:
     // otherwise the earlier burst's ack would free the channel under the
     // later burst and let another input's beats interleave with it.
     BurstEntry *elected_slot[NB_CHANNELS] = {nullptr, nullptr};
+    // single_id_outputs: the input whose bursts are in flight on each channel,
+    // and their number
+    InputPort *single_id_input[NB_CHANNELS] = {nullptr, nullptr};
+    int single_id_count[NB_CHANNELS] = {0, 0};
     // Round-robin pointer of each channel: the input with the highest priority
     // the next time several of them want it. It moves past an input each time
     // that input is given a transaction, and only then: a pointer moving with
@@ -429,6 +436,13 @@ private:
         return (out->max_pending_per_dir > 0 &&
                 out->nb_pending_dir[is_write] >= out->max_pending_per_dir) ||
             (out->rw_exclusive && out->nb_pending_dir[!is_write] > 0);
+    }
+    // single_id_outputs: bursts of another input are in flight on this
+    // channel of the output, a new burst of this input waits for them
+    bool single_id_blocked(InputPort *in, OutputPort *out, int ch) const
+    {
+        return this->cfg.single_id_outputs && out->single_id_count[ch] > 0 &&
+            out->single_id_input[ch] != in;
     }
     // rr_arb_tree: the input elected among the candidates for this channel
     // of this output, and the candidates (bit i for input i)
@@ -794,6 +808,11 @@ void RouterBeat::free_burst_slot(BurstEntry *slot_ptr)
         slot.input->id_count[slot.channel]--;
     }
     slot.counted_on_id = false;
+    if (slot.counted_on_single_id && slot.output_id >= 0)
+    {
+        this->entries[slot.output_id]->single_id_count[slot.channel]--;
+    }
+    slot.counted_on_single_id = false;
     if (slot.counted_on_output && slot.output_id >= 0)
     {
         OutputPort *out = this->entries[slot.output_id];
@@ -1264,6 +1283,7 @@ bool RouterBeat::is_candidate(InputPort *in, OutputPort *out, int ch, int64_t no
     if (!ignore_lock && out->elected_input[ch] != nullptr && out->elected_input[ch] != in)
         return false;
     if (beat->is_first && this->out_full(out, ch, now)) return false;
+    if (beat->is_first && this->single_id_blocked(in, out, ch)) return false;
     // Without lock-in, a request the output cannot take in its direction is
     // not elected
     if (beat->is_first && !this->cfg.lock_in &&
@@ -1566,6 +1586,8 @@ void RouterBeat::fsm_handler(vp::Block *__this, vp::ClockEvent *event)
         // Same ID to another output: wait for the bursts in flight
         if (beat->is_first && _this->cfg.axi_id_ordering && in->id_count[ch] > 0 &&
             in->id_output[ch] != slot.output_id) continue;
+        // Another input's bursts are in flight on the output: wait for them
+        if (beat->is_first && _this->single_id_blocked(in, out, ch)) continue;
         bool ordered = write_order && ch == _this->channel_of(true);
         bool axi_arb = _this->axi_nb_leaves > 0 && !ordered;
         if (axi_arb && _this->axi_node_winner(out, ch, now) != i) continue;
@@ -1620,6 +1642,12 @@ void RouterBeat::fsm_handler(vp::Block *__this, vp::ClockEvent *event)
             in->id_output[ch] = slot.output_id;
             in->id_count[ch]++;
             slot.counted_on_id = true;
+        }
+        if (beat->is_first && _this->cfg.single_id_outputs)
+        {
+            out->single_id_input[ch] = in;
+            out->single_id_count[ch]++;
+            slot.counted_on_single_id = true;
         }
         vp::IoReqStatus st = _this->forward_beat(in, out, slot_idx, beat);
         if (st == vp::IO_REQ_GRANTED)

@@ -50,6 +50,14 @@ class FifoConfig(Config):
         Number of requests which can be waiting for their downstream response
         at the same time. With 1, a request only goes downstream once the
         previous one has been answered.
+    one_initiator_in_flight : bool
+        True to keep the requests waiting for their downstream response to
+        one initiator per direction, as a bridge giving each master its own
+        AXI ID in front of an ID remapper with a single ID slot (the per2axi
+        of a PULP cluster): the head request, if it comes from another
+        initiator than the reads (or writes) in flight, waits for them, and the
+        requests behind it with it. The initiator is the request's initiator
+        field (a core puts its hart id there). False by default.
     """
 
     depth:   int = cfg_field(default=2, dump=True, desc=(
@@ -70,6 +78,10 @@ class FifoConfig(Config):
     ))
     max_outstanding: int = cfg_field(default=1, dump=True, desc=(
         "Number of requests which can be waiting for their downstream response"
+    ))
+    one_initiator_in_flight: bool = cfg_field(default=False, dump=True, desc=(
+        "Requests waiting for their downstream response come from one initiator per "
+        "direction: the head request of another initiator waits for them"
     ))
 
 

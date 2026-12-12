@@ -276,6 +276,14 @@ class RouterConfig(Config, HasSize):
         "otherwise the fast memory would answer first. Needed by masters that expect "
         "their responses in order, such as the iDMA."
     ))
+    single_id_outputs: bool = cfg_field(default=False, dump=True, desc=(
+        "Beat variant: each output is behind an AXI ID remapper with a single ID slot "
+        "(PULP axi_id_remap, AxiSlvPortMaxUniqIds = 1), each input being one AXI ID: a "
+        "new burst opens on an output only while no burst of another input is in "
+        "flight there, reads and writes checked separately. The bursts of one input "
+        "still pipeline. For example, the cluster to SoC port of pulp-platform/pulp "
+        "c496e05 sends the reads of its cores and of its DMA one ID at a time."
+    ))
     rr_arb_tree: bool = cfg_field(default=False, dump=True, desc=(
         "Beat variant: elect as the PULP rr_arb_tree (common_cells, FairArb): down a "
         "binary tree of the inputs steered by a priority pointer, which a grant moves "

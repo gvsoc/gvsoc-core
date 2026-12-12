@@ -17,14 +17,17 @@ IoV2ClockBridge::IoV2ClockBridge(vp::ComponentConf &config)
 
     this->k_src_per_dir = this->cfg.k_src_per_dir;
     this->k_dst_per_dir = this->cfg.k_dst_per_dir;
+    this->k_dst_resp = this->cfg.k_dst_resp;
     this->depth = this->cfg.depth;
     this->axi_channels = this->cfg.axi_channels;
 
     if (this->k_src_per_dir < 0) this->k_src_per_dir = 0;
     if (this->k_dst_per_dir < 0) this->k_dst_per_dir = 0;
+    if (this->k_dst_resp < 0) this->k_dst_resp = this->k_dst_per_dir;
     if (this->depth < 1) this->depth = 1;
 
-    this->parametric = (this->k_src_per_dir > 0 || this->k_dst_per_dir > 0);
+    this->parametric = (this->k_src_per_dir > 0 || this->k_dst_per_dir > 0 ||
+                        this->k_dst_resp > 0);
 
     if (this->parametric)
     {
@@ -58,9 +61,10 @@ void IoV2ClockBridge::start()
     this->slave_engine  = slave_port->get_owner()->clock.get_engine();
 
     this->trace.msg(vp::Trace::LEVEL_INFO,
-        "bridge mode=%s k_src=%d k_dst=%d depth=%d axi_channels=%d\n",
+        "bridge mode=%s k_src=%d k_dst=%d k_dst_resp=%d depth=%d axi_channels=%d\n",
         this->parametric ? "parametric" : "sync_only",
-        this->k_src_per_dir, this->k_dst_per_dir, this->depth, this->axi_channels);
+        this->k_src_per_dir, this->k_dst_per_dir, this->k_dst_resp, this->depth,
+        this->axi_channels);
 }
 
 
@@ -620,7 +624,7 @@ void IoV2ClockBridge::rev_src_done_handler(vp::Block *_this, vp::ClockEvent *)
         {
             Txn t = c.rev_src.front();
             c.rev_src.pop_front();
-            self->enqueue_in(c.rev_dst, t.req, now_master + self->k_dst_per_dir, 1);
+            self->enqueue_in(c.rev_dst, t.req, now_master + self->k_dst_resp, 1);
         }
     }
 

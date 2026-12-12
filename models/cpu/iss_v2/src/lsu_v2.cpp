@@ -541,6 +541,10 @@ bool LsuV2::data_req_aligned(iss_insn_t *insn, iss_addr_t addr, int size,
 
     vp::IoReq *req = &entry->req;
     req->prepare();
+    // The hart is the initiator of the access, as the ID of an AXI master:
+    // what tells the accesses of the cores apart where they share a path (a
+    // bridge serialising its IDs, the LR/SC reservations of a memory)
+    req->initiator = (void *)(uintptr_t)this->iss.csr.mhartid;
     req->set_addr(addr);
     req->set_size(size);
     req->set_opcode(opcode);
@@ -756,6 +760,7 @@ bool LsuV2::fire_misaligned_second(LsuReqEntry *entry)
     // updating; opcode and is_signed are unchanged.
     vp::IoReq *req = &entry->req;
     req->prepare();
+    req->initiator = (void *)(uintptr_t)this->iss.csr.mhartid;
     req->set_addr(entry->misaligned_addr);
     req->set_size(size1);
     req->set_resp_status(vp::IO_RESP_OK);

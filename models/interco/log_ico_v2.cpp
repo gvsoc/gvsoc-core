@@ -51,6 +51,13 @@
 // the cores fetching it). The address of each pending request is kept for
 // that comparison.
 //
+// With rr_arb_tree, a bank elects as the common_cells rr_arb_tree with
+// FairArb (the PULP tcdm_interconnect xbar of the SoC L2): a binary tree whose
+// node choices are the bits of a priority index, moved on every grant to the
+// first request above it, or else to the lowest one. Unlike the plain
+// round-robin, an input granted alone keeps the priority: a master hitting a
+// bank every other cycle wins it against any other that arrives meanwhile.
+//
 // Output side (IoV2Sync): the bank must answer inline with
 // IO_REQ_DONE and never drives resp()/retry(). Bind only to a sync
 // slave such as memory.memory_v3.
@@ -109,6 +116,8 @@ struct BankState
     // each channel.
     bool ch_flag = false;
     int ch_counter[2] = {0, 0};
+    // rr_arb_tree: the priority index of the tree (rr_q of the RTL).
+    int rr_prio = 0;
     // test_and_set_bit: cycle the bank stores the lock of a test-and-set read
     // in, granting nothing.
     int64_t busy_cycle = -1;
@@ -155,6 +164,8 @@ private:
     // nb_masters_ch0: election of the two-channel logint_xbar, updating the
     // bank's channel flag and counters.
     int       pick_winner_2ch(BankState *bank, uint64_t mask);
+    // rr_arb_tree: election of the common_cells rr_arb_tree (FairArb).
+    int       pick_winner_rr_tree(BankState *bank, uint64_t mask);
 
     int slave_bits = 0;
     std::vector<std::unique_ptr<InputState>> inputs;
@@ -229,6 +240,8 @@ LogIco::LogIco(vp::ComponentConf &config)
     vp_assert_always(this->cfg.nb_masters_ch0 >= 0 && this->cfg.nb_masters_ch0 < nb_masters,
         &this->trace, "nb_masters_ch0 must be in [0, nb_masters), got %d\n",
         (int)this->cfg.nb_masters_ch0);
+    vp_assert_always(!this->cfg.rr_arb_tree || this->cfg.nb_masters_ch0 == 0, &this->trace,
+        "rr_arb_tree and nb_masters_ch0 are exclusive\n");
 
     this->banks.reserve(nb_slaves);
     for (int i = 0; i < nb_slaves; i++)
@@ -268,6 +281,7 @@ void LogIco::reset(bool active)
             b->rr_next = 0;
             b->ch_flag = false;
             b->ch_counter[0] = b->ch_counter[1] = 0;
+            b->rr_prio = 0;
             b->busy_cycle = -1;
         }
     }
@@ -354,6 +368,35 @@ int LogIco::pick_winner_2ch(BankState *bank, uint64_t mask)
     bank->ch_counter[ch] = counter < n[ch] - 1 ? counter + 1 : 0;
 
     return ch * n[0] + lo;
+}
+
+int LogIco::pick_winner_rr_tree(BankState *bank, uint64_t mask)
+{
+    // common_cells rr_arb_tree, FairArb, no LockIn effect (the banks always
+    // grant). Tree over the inputs, padded to a power of two: at each node
+    // where both halves request, the bit of the priority index of the level
+    // (most significant at the root) picks the upper half.
+    int nb = (int)this->cfg.nb_masters;
+    int levels = ceil_log2_u((unsigned int)nb);
+    int prio = bank->rr_prio;
+    int lo = 0;
+    for (int bit = levels - 1; bit >= 0; bit--)
+    {
+        int half = 1 << bit;
+        uint64_t lower = (mask >> lo) & ((1ULL << half) - 1);
+        uint64_t upper = half >= 64 ? 0 : (mask >> (lo + half)) & ((1ULL << half) - 1);
+        if (upper && (!lower || ((prio >> bit) & 1)))
+        {
+            lo += half;
+        }
+    }
+
+    // The index moves to the first request above it, or else to the lowest
+    // one (the requests of the cycle, the winner's included).
+    uint64_t above = prio >= 63 ? 0 : mask & ~((2ULL << prio) - 1);
+    bank->rr_prio = __builtin_ctzll(above ? above : mask);
+
+    return lo;
 }
 
 int LogIco::pick_winner(uint64_t mask, int rr_next, int nb) const
@@ -512,6 +555,10 @@ void LogIco::fsm_handler(vp::Block *__this, vp::ClockEvent *event)
         if (_this->cfg.nb_masters_ch0 > 0)
         {
             winner = _this->pick_winner_2ch(bank.get(), candidates);
+        }
+        else if (_this->cfg.rr_arb_tree)
+        {
+            winner = _this->pick_winner_rr_tree(bank.get(), candidates);
         }
         else
         {

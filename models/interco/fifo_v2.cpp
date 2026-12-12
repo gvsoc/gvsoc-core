@@ -21,6 +21,11 @@
  *     downstream DENIED is parked and re-issued synchronously from retry(), so
  *     the FIFO works in front of a synchronous crossbar (log_ico_v2) that
  *     requires same-cycle re-issue.
+ *   - ``one_initiator_in_flight``: the requests in flight downstream come from
+ *     one initiator (req->initiator) per direction, reads and writes apart; a
+ *     head request of another initiator waits until they are all answered,
+ *     holding the ones behind it (a per2axi in front of an AXI ID remapper
+ *     with a single ID slot).
  *   - Response: forwarded upstream via resp(), ``resp_latency`` cycles after
  *     the downstream gave it (the response registers of the buffer). With
  *     several requests outstanding the responses leave in the order the
@@ -102,6 +107,10 @@ private:
     bool downstream_stalled = false;
     // We denied an upstream request because the FIFO was full; owe a retry().
     bool input_needs_retry = false;
+    // one_initiator_in_flight: the initiator of the requests in flight
+    // downstream in each direction ([0] reads, [1] writes), and their number
+    void *inflight_initiator[2] = {nullptr, nullptr};
+    int inflight_count[2] = {0, 0};
 };
 
 
@@ -124,6 +133,7 @@ void Fifo::reset(bool active)
         this->resp_queue.clear();
         this->downstream_stalled  = false;
         this->input_needs_retry   = false;
+        this->inflight_count[0] = this->inflight_count[1] = 0;
     }
 }
 
@@ -172,6 +182,15 @@ void Fifo::check_pump(int64_t cycles)
 void Fifo::send_head()
 {
     vp::IoReq *req = this->queue.front();
+    int dir = req->get_is_write() ? 1 : 0;
+
+    // Another initiator has requests in flight in this direction: the head
+    // waits for their responses (output_resp re-arms the pump)
+    if (this->cfg.one_initiator_in_flight && this->inflight_count[dir] > 0 &&
+        this->inflight_initiator[dir] != req->initiator)
+    {
+        return;
+    }
 
     vp::IoReqStatus st = this->output_itf.req(req);
     if (st == vp::IO_REQ_DENIED)
@@ -196,6 +215,11 @@ void Fifo::send_head()
     else // IO_REQ_GRANTED: an async slave will drive output_resp later.
     {
         this->outstanding.push_back(req);
+        if (this->cfg.one_initiator_in_flight)
+        {
+            this->inflight_initiator[dir] = req->initiator;
+            this->inflight_count[dir]++;
+        }
         // The next request can follow on the next cycle.
         this->check_pump(1);
     }
@@ -278,6 +302,10 @@ vp::IoRespAck Fifo::output_resp(vp::Block *__this, vp::IoReq *req)
     if (it != _this->outstanding.end())
     {
         _this->outstanding.erase(it);
+        if (_this->cfg.one_initiator_in_flight)
+        {
+            _this->inflight_count[req->get_is_write() ? 1 : 0]--;
+        }
     }
     _this->req_done(req, _this->cfg.resp_latency);
     return vp::IO_RESP_ACCEPTED;

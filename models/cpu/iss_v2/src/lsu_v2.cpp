@@ -151,13 +151,25 @@ bool LsuV2::data_req_virtual(iss_insn_t *insn, iss_addr_t addr, int size,
     // traps, and is not issued.
     if (addr & (size - 1))
     {
+#ifdef CONFIG_GVSOC_ISS_RISCV_EXCEPTIONS
+        // An architectural trap, which software handles (e.g. OpenSBI emulates the access)
+        this->trace.msg(vp::Trace::LEVEL_DEBUG,
+            "Misaligned %s (pc: 0x%" PRIxFULLREG ", addr: 0x%" PRIxFULLREG ", size: %d)\n",
+            opcode != 0 ? "store" : "load", this->iss.exec.current_insn, addr, size);
+        this->iss.csr.mtval.value = addr;
+        this->iss.csr.stval.value = addr;
+        this->iss.exception.raise(this->iss.exec.current_insn,
+            opcode != 0 ? ISS_EXCEPT_STORE_MISALIGNED : ISS_EXCEPT_LOAD_MISALIGNED);
+#ifdef CONFIG_GVSOC_ISS_MISALIGNED_LOAD_TRAP_CYCLES
+        // The LSU reports the exception through its pipeline, the trap is taken that much
+        // later
+        this->iss.exec.stall_cycles_inc(opcode != 0 ? CONFIG_GVSOC_ISS_MISALIGNED_STORE_TRAP_CYCLES :
+            CONFIG_GVSOC_ISS_MISALIGNED_LOAD_TRAP_CYCLES);
+#endif
+#else
         vp_warning_always(&this->trace,
             "Misaligned %s (pc: 0x%" PRIxFULLREG ", addr: 0x%" PRIxFULLREG ", size: %d)\n",
             opcode != 0 ? "store" : "load", this->iss.exec.current_insn, addr, size);
-#ifdef CONFIG_GVSOC_ISS_RISCV_EXCEPTIONS
-        this->iss.exception.raise(this->iss.exec.current_insn,
-            opcode != 0 ? ISS_EXCEPT_STORE_MISALIGNED : ISS_EXCEPT_LOAD_MISALIGNED);
-#else
         // Without RISC-V exceptions there is a single trap path, whatever the id
         this->iss.exception.raise(this->iss.exec.current_insn, ISS_EXCEPT_ILLEGAL);
 #endif

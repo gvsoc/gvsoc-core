@@ -156,6 +156,14 @@ public:
     // leading-zero count). Default: no-op.
     virtual inline void event_div_account(iss_reg_t dividend, iss_reg_t divisor,
                                           bool is_signed, bool is_rem) {}
+    // Called by the FP divide and square root handlers with the raw operand bits (b is 0 for
+    // a square root), for operand-dependent latencies. Default: no-op.
+    inline void event_fdivsqrt_account(uint64_t a, uint64_t b, bool is_sqrt, bool is_double) {}
+    // Registers whose result an events class still holds in the scoreboard (a latency it
+    // models), which a younger writer may take over (scoreboard_waw_no_stall), and the take
+    // over itself. Default: none.
+    inline uint64_t event_pending_result_regs() { return 0; }
+    inline void event_result_takeover(uint64_t mask) {}
     virtual inline void event_misaligned_account(int incr);
     virtual inline void event_apu_contention_account(int incr){}
     virtual inline void event_load_load_account(int incr){}

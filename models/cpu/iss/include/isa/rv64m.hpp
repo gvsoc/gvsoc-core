@@ -68,6 +68,8 @@ static inline iss_reg_t divw_exec(Iss *iss, iss_insn_t *insn, iss_reg_t pc)
 
     iss->timing.stall_insn_dependency_account(cycles);
 
+    iss->timing.event_div_account((iss_reg_t)dividend, (iss_reg_t)divider, /*signed*/true, /*rem*/false);
+
     return iss_insn_next(iss, insn, pc);
 }
 
@@ -83,6 +85,8 @@ static inline iss_reg_t divuw_exec(Iss *iss, iss_insn_t *insn, iss_reg_t pc)
     REG_SET(0, get_signed_value(result, 32));
 
     iss->timing.stall_insn_dependency_account(__builtin_clz(divider) + 3);
+
+    iss->timing.event_div_account((iss_reg_t)dividend, (iss_reg_t)divider, /*signed*/false, /*rem*/false);
 
     return iss_insn_next(iss, insn, pc);
 }
@@ -119,6 +123,8 @@ static inline iss_reg_t remw_exec(Iss *iss, iss_insn_t *insn, iss_reg_t pc)
 
     iss->timing.stall_insn_dependency_account(cycles);
 
+    iss->timing.event_div_account((iss_reg_t)(int64_t)dividend, (iss_reg_t)(int64_t)divider, /*signed*/true, /*rem*/true);
+
     return iss_insn_next(iss, insn, pc);
 }
 
@@ -135,6 +141,8 @@ static inline iss_reg_t remuw_exec(Iss *iss, iss_insn_t *insn, iss_reg_t pc)
     REG_SET(0, get_signed_value(result, 32));
 
     iss->timing.stall_insn_dependency_account(__builtin_clz(divider) + 3);
+
+    iss->timing.event_div_account((iss_reg_t)dividend, (iss_reg_t)divider, /*signed*/false, /*rem*/true);
 
     return iss_insn_next(iss, insn, pc);
 }

@@ -119,10 +119,12 @@ inline bool Regfile::scoreboard_insn_check(iss_insn_t *insn)
         // Only registers the instruction writes, still to be written by loads: the
         // instruction takes them over, the loads drop their write-back
         uint64_t slot = this->iss.exec.delayed_release_mask();
-        if ((blocking & ~(slot | this->iss.lsu.pending_load_regs())) == 0)
+        if ((blocking & ~(slot | this->iss.lsu.pending_load_regs() |
+            this->iss.timing.event_pending_result_regs())) == 0)
         {
             this->iss.exec.delayed_release_drop(blocking);
             this->iss.lsu.waw_takeover(blocking);
+            this->iss.timing.event_result_takeover(blocking);
             this->sb_reg_invalid_clear_mask(blocking);
             return false;
         }

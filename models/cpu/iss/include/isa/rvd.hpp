@@ -103,12 +103,18 @@ static inline iss_reg_t fmul_d_exec(Iss *iss, iss_insn_t *insn, iss_reg_t pc)
 
 static inline iss_reg_t fdiv_d_exec(Iss *iss, iss_insn_t *insn, iss_reg_t pc)
 {
+#if defined(CONFIG_GVSOC_ISS_V2)
+    iss->timing.event_fdivsqrt_account(FREG_GET(0), FREG_GET(1), /*sqrt*/false, /*double*/true);
+#endif
     FREG_SET(0, LIB_FF_CALL3(lib_flexfloat_div_round, FREG_GET(0), FREG_GET(1), 11, 52, UIM_GET(0)));
     return iss_insn_next(iss, insn, pc);
 }
 
 static inline iss_reg_t fsqrt_d_exec(Iss *iss, iss_insn_t *insn, iss_reg_t pc)
 {
+#if defined(CONFIG_GVSOC_ISS_V2)
+    iss->timing.event_fdivsqrt_account(FREG_GET(0), 0, /*sqrt*/true, /*double*/true);
+#endif
     FREG_SET(0, LIB_FF_CALL2(lib_flexfloat_sqrt_round, FREG_GET(0), 11, 52, UIM_GET(0)));
     return iss_insn_next(iss, insn, pc);
 }

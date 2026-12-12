@@ -26,6 +26,8 @@
 #include <cpu/iss_v2/include/insn.hpp>
 #include <cpu/iss_v2/include/offload.hpp>
 #include <cpu/iss_v2/include/task.hpp>
+#include <vector>
+#include <algorithm>
 
 // In-order single-issue dispatcher + held-insn tracker.
 //
@@ -209,6 +211,29 @@ protected:
 
     bool is_insn_stalled;
     bool is_insn_hold;
+
+#ifdef CONFIG_GVSOC_ISS_EXEC_ISSUE_WINDOW
+    // Issue window (e.g. the scoreboard of CVA6): instructions commit in order, so an
+    // instruction cannot issue CONFIG_GVSOC_ISS_EXEC_ISSUE_WINDOW instructions or more after
+    // the oldest one not committed. Only held instructions (waiting for a response) finish
+    // late; the others are counted by their dispatch number. A held instruction frees its
+    // place CONFIG_GVSOC_ISS_EXEC_ISSUE_WINDOW_RELEASE cycles after it finishes (its commit).
+    inline bool issue_window_full();
+    inline void issue_window_dispatched() { this->dispatch_seq++; }
+    struct WindowSlot
+    {
+        // Held instruction, NULL once finished
+        InsnEntry *entry;
+        uint64_t seq;
+        // Cycle its place is free, once finished
+        int64_t free_cycle;
+    };
+    uint64_t dispatch_seq;
+    std::vector<WindowSlot> window_held;
+#else
+    inline bool issue_window_full() { return false; }
+    inline void issue_window_dispatched() {}
+#endif
     Task *first_task;
     int stall_cycles;
     vp::Trace asm_trace_event;

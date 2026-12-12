@@ -55,8 +55,49 @@ inline InsnEntry *ExecInOrder::get_entry()
     return new InsnEntry();
 }
 
+#ifdef CONFIG_GVSOC_ISS_EXEC_ISSUE_WINDOW
+inline bool ExecInOrder::issue_window_full()
+{
+    if (this->window_held.empty())
+    {
+        return false;
+    }
+    int64_t cycles = this->iss.clock.get_cycles();
+    uint64_t oldest = (uint64_t)-1;
+    for (size_t i = 0; i < this->window_held.size();)
+    {
+        WindowSlot &slot = this->window_held[i];
+        if (slot.entry == NULL && slot.free_cycle <= cycles)
+        {
+            this->window_held.erase(this->window_held.begin() + i);
+            continue;
+        }
+        oldest = std::min(oldest, slot.seq);
+        i++;
+    }
+    return oldest != (uint64_t)-1 &&
+        this->dispatch_seq - oldest >= CONFIG_GVSOC_ISS_EXEC_ISSUE_WINDOW;
+}
+#endif
+
 inline void ExecInOrder::release_entry(InsnEntry *entry)
 {
+#ifdef CONFIG_GVSOC_ISS_EXEC_ISSUE_WINDOW
+    if (entry->in_window)
+    {
+        entry->in_window = false;
+        for (WindowSlot &slot : this->window_held)
+        {
+            if (slot.entry == entry)
+            {
+                slot.entry = NULL;
+                slot.free_cycle = this->iss.clock.get_cycles() +
+                    CONFIG_GVSOC_ISS_EXEC_ISSUE_WINDOW_RELEASE;
+                break;
+            }
+        }
+    }
+#endif
     entry->next = this->first_entry;
     this->first_entry = entry;
 }

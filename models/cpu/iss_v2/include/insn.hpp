@@ -32,6 +32,10 @@ public:
     iss_reg_t opcode;
     TraceEntry *trace;
     InsnEntry *next;
+#ifdef CONFIG_GVSOC_ISS_EXEC_ISSUE_WINDOW
+    // Whether the held instruction is counted in the issue window
+    bool in_window = false;
+#endif
 #ifdef CONFIG_GVSOC_ISS_EXEC_INORDER_COMMIT
     // In-order commit queue link state: `false` while a held async
     // insn is still waiting for its LSU response (or WFI for its

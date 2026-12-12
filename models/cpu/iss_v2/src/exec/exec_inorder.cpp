@@ -91,6 +91,14 @@ void ExecInOrder::reset(bool active)
         this->queue_head = NULL;
         this->queue_tail = NULL;
 #endif
+#ifdef CONFIG_GVSOC_ISS_EXEC_ISSUE_WINDOW
+        this->dispatch_seq = 0;
+        for (WindowSlot &slot : this->window_held)
+        {
+            if (slot.entry) slot.entry->in_window = false;
+        }
+        this->window_held.clear();
+#endif
 #ifdef CONFIG_GVSOC_ISS_REGFILE_SCOREBOARD
         this->unblock_slot_valid = false;
         this->unblock_task_pending = false;
@@ -194,6 +202,8 @@ void ExecInOrder::exec_instr(vp::Block *__this, vp::ClockEvent *event)
             iss->decode.decode_pc(insn, insn->addr);
         }
 
+        if (iss->exec.issue_window_full()) return;
+
         if (iss->regfile.scoreboard_insn_check(insn)) return;
 
         iss->regfile.scoreboard_insn_start(insn);
@@ -209,6 +219,8 @@ void ExecInOrder::exec_instr(vp::Block *__this, vp::ClockEvent *event)
             iss->regfile.scoreboard_insn_clear(insn);
             return;
         }
+
+        iss->exec.issue_window_dispatched();
 
         // Hardware-loop redirect: if pc matches a registered loop end
         // and its counter > 0, decrement and redirect to the loop start.
@@ -347,6 +359,8 @@ void ExecInOrder::exec_instr_check_all(vp::Block *__this, vp::ClockEvent *event)
             iss->decode.decode_pc(insn, insn->addr);
         }
 
+        if (_this->issue_window_full()) return;
+
         if (iss->regfile.scoreboard_insn_check(insn)) return;
 
 #ifdef CONFIG_GVSOC_STATS_ACTIVE
@@ -379,6 +393,8 @@ void ExecInOrder::exec_instr_check_all(vp::Block *__this, vp::ClockEvent *event)
             iss->regfile.scoreboard_insn_clear(insn);
             return;
         }
+
+        _this->issue_window_dispatched();
 
         // Hardware-loop redirect: see fast-path equivalent above.
         next_pc = iss->hwloop.check(pc, next_pc);
@@ -753,6 +769,11 @@ InsnEntry *ExecInOrder::insn_hold(iss_insn_t *insn)
     {
         entry->trace = this->iss.trace.detach_entry();
     }
+#endif
+#ifdef CONFIG_GVSOC_ISS_EXEC_ISSUE_WINDOW
+    // Not dispatched yet: the instruction takes the current dispatch number
+    entry->in_window = true;
+    this->window_held.push_back({entry, this->dispatch_seq, 0});
 #endif
 #ifdef CONFIG_GVSOC_ISS_EXEC_INORDER_COMMIT
     // Append to the in-order commit FIFO with ready=false. The entry

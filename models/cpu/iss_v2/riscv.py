@@ -89,17 +89,28 @@ class ExecInOrder(IssModule):
         entry's ready bit and drains the FIFO from the head while
         heads are ready. Sets ``CONFIG_GVSOC_ISS_EXEC_INORDER_COMMIT``.
 
-    Both features compile out cleanly when not requested; cores that
+    ``issue_window=N``
+        Instructions commit in order, as from the scoreboard of an in-order issue,
+        out-of-order write-back core: an instruction does not issue while it is N or more
+        instructions after the oldest held one (an instruction waiting for a response, e.g.
+        a load missing the cache). A held instruction frees its place
+        ``issue_window_release`` cycles after it finishes (its commit). Sets
+        ``CONFIG_GVSOC_ISS_EXEC_ISSUE_WINDOW``.
+
+    These features compile out cleanly when not requested; cores that
     do not opt in see no overhead and no behavioural change. The
     scoreboard is also left out of an untimed core: it executes each
     instruction to completion before the next one (a held instruction
     holds the core), so it has no dependency to track.
     """
     def __init__(self, class_name:str='ExecInOrder', scoreboard: bool=False,
-                 inorder_commit: bool=False):
+                 inorder_commit: bool=False, issue_window: int=0,
+                 issue_window_release: int=0):
         self.scoreboard = scoreboard
         self.class_name = class_name
         self.inorder_commit = inorder_commit
+        self.issue_window = issue_window
+        self.issue_window_release = issue_window_release
 
     @override
     def gen(self, iss: RiscvCommon):
@@ -111,6 +122,10 @@ class ExecInOrder(IssModule):
             iss.isa.add_define('CONFIG_GVSOC_ISS_EXEC_SCOREBOARD', '1')
         if self.inorder_commit:
             iss.isa.add_define('CONFIG_GVSOC_ISS_EXEC_INORDER_COMMIT', '1')
+        if self.issue_window > 0 and iss.timed:
+            iss.isa.add_define('CONFIG_GVSOC_ISS_EXEC_ISSUE_WINDOW', self.issue_window)
+            iss.isa.add_define('CONFIG_GVSOC_ISS_EXEC_ISSUE_WINDOW_RELEASE',
+                self.issue_window_release)
 
 class Regfile(IssModule):
     def __init__(self, scoreboard: bool=False):

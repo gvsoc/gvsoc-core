@@ -150,6 +150,10 @@ private:
     // follow the previous one)
     iss_insn_t *cur_fetch_insn = NULL;
     bool fetch_jumped = false;
+    // With fetch_width, the instruction being fetched is the start of a
+    // hardware loop reached by its jump back: it was prefetched, and does not
+    // pay the extra cycle of an instruction split over two words or lines
+    bool hwloop_jumped = false;
     // The first line of the instruction being fetched was fetched for it
     bool low_line_fetched = false;
     // Split instruction waiting one cycle for its second line, and its opcode

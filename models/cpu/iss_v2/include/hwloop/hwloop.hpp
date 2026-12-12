@@ -60,6 +60,21 @@ public:
     iss_reg_t get_end(int idx) const   { return this->end_pc[idx]; }
     iss_reg_t get_count(int idx) const { return this->count[idx]; }
 
+    // True if going from the instruction at `from` to the one at `to` is the
+    // jump back of an active loop, from its end to its start.
+    inline bool is_loop_jump(iss_reg_t from, iss_reg_t to) const
+    {
+        for (int i = 0; i < CONFIG_GVSOC_ISS_NB_HWLOOP; i++)
+        {
+            if ((this->active & (1u << i)) && this->end_pc[i] == from &&
+                this->start_pc[i] == to)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
 private:
     Iss &iss;
     vp::Trace trace;

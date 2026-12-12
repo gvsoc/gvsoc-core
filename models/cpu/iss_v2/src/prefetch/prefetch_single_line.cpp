@@ -190,7 +190,8 @@ bool PrefetchSingleLine::fetch_check_overflow(iss_insn_t *insn, int index)
             // cycle; the core asks again next cycle and gets the opcode kept
             // here. A compressed instruction in the last two bytes of the
             // line is not split and does not wait.
-            if ((opcode & 0x3) == 0x3 && (this->low_line_fetched || this->fetch_jumped))
+            if ((opcode & 0x3) == 0x3 && (this->low_line_fetched || this->fetch_jumped) &&
+                !this->hwloop_jumped)
             {
                 this->low_line_fetched = false;
                 this->fetch_jumped = false;
@@ -368,6 +369,8 @@ void PrefetchSingleLine::stall_latency(vp::IoReq *req, int ahead)
 #endif
     if (latency > 1 && latency > ahead)
     {
+        this->trace.msg(vp::Trace::LEVEL_TRACE, "Fetch stall (latency: %ld, ahead: %d)\n",
+            (long)latency, ahead);
         this->iss.timing.event_imiss_account(latency - ahead);
         this->iss.exec.stall_cycles_inc(latency - ahead);
     }
@@ -510,6 +513,19 @@ bool PrefetchSingleLine::fetch(iss_reg_t addr)
         iss_insn_t *prev = this->cur_fetch_insn;
         this->fetch_jumped = prev == NULL ||
             addr != prev->addr + ((prev->opcode & 0x3) == 0x3 ? 4 : 2);
+        // With a fetch narrower than the line (RI5CY with a 32-bit instruction
+        // port), the jump back of a hardware loop is not a jump for the fetch:
+        // the prefetch buffer asks for the loop start as soon as it fetches the
+        // loop end (hwloop_target_i) and keeps both words of an instruction
+        // split over two, so it is there when the core gets to it, as if
+        // reached in sequence.
+        this->hwloop_jumped = false;
+        if (this->fetch_width && this->fetch_jumped && prev != NULL &&
+            this->iss.hwloop.is_loop_jump(prev->addr, addr))
+        {
+            this->fetch_jumped = false;
+            this->hwloop_jumped = true;
+        }
         this->fetch_after_compressed = prev != NULL && addr == prev->addr + 2 &&
             (prev->opcode & 0x3) != 0x3;
         this->cur_fetch_insn = insn;

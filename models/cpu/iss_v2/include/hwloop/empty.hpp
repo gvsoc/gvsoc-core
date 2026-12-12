@@ -33,6 +33,8 @@ public:
 
     inline iss_reg_t check(iss_reg_t pc, iss_reg_t next_pc) { return next_pc; }
 
+    inline bool is_loop_jump(iss_reg_t from, iss_reg_t to) const { return false; }
+
     // No-op setters so ISA subsets providing the lp.* instructions
     // (cpu/iss/include/isa/pulp_v2.hpp) compile on cores without the
     // hwloop module — the instructions then behave as nops.

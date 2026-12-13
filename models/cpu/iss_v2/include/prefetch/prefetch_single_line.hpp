@@ -87,6 +87,9 @@ private:
     void stall_latency(vp::IoReq *req, int ahead);
 
 protected:
+    // A compressed instruction in the last two bytes of the line is complete: the line after
+    // it is not fetched for it (a core whose fetch looks at the words it gets, set by it)
+    bool tail_compressed_complete = false;
     // True if a fetch latency does not stall the core but is left to a frontend model
     // keeping its own fetch timeline: refill_ready is then the cycle the line refilled last
     // is there

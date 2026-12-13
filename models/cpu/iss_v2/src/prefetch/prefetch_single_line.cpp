@@ -128,13 +128,16 @@ bool PrefetchSingleLine::fetch_check_overflow(iss_insn_t *insn, int index)
         }
     }
 #ifdef CONFIG_GVSOC_ISS_LSU_V2
-    else if (this->lookahead && index + 2 == CONFIG_GVSOC_ISS_PREFETCH_SIZE &&
-        (this->data[index] & 0x3) != 0x3)
+    else if ((this->lookahead || this->tail_compressed_complete) &&
+        index + 2 == CONFIG_GVSOC_ISS_PREFETCH_SIZE && (this->data[index] & 0x3) != 0x3)
     {
         // A compressed instruction in the last two bytes of the line: it is
-        // complete, and the line after it is only fetched ahead.
+        // complete, and the line after it is only fetched ahead, if at all.
         insn->opcode = *(uint16_t *)&this->data[index];
-        this->fetch_ahead(addr, insn->opcode, addr + 2);
+        if (this->lookahead)
+        {
+            this->fetch_ahead(addr, insn->opcode, addr + 2);
+        }
     }
 #endif
     else

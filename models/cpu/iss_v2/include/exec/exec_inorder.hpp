@@ -200,6 +200,11 @@ public:
     bool debug_mode = false;
 
     bool skip_irq_check;
+#if defined(CONFIG_GVSOC_ISS_IRQ_AFTER_FETCH)
+    // The instruction to issue waited at issue (window, unit or operands): an interrupt
+    // coming meanwhile goes to the next one
+    bool issue_waiting = false;
+#endif
 
     bool has_exception;
     iss_reg_t exception_pc;

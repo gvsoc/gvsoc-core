@@ -122,6 +122,8 @@ public:
     // instruction's decoded scoreboard mask) re-check a register the generic
     // scoreboard_insn_check would miss.
     inline bool sb_reg_is_invalid(int reg) { return (this->sb_reg_invalid >> reg) & 1; }
+    // Registers with an in-flight producer
+    inline uint64_t sb_reg_invalid_mask() { return this->sb_reg_invalid; }
     // Caller pushes an opaque per-register stall-reason tag at
     // invalidation time. The scoreboard stores the bytes verbatim and
     // hands them back via Events::event_scoreboard_stall when a

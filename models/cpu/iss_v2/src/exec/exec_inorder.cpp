@@ -333,13 +333,52 @@ void ExecInOrder::exec_instr_check_all(vp::Block *__this, vp::ClockEvent *event)
     if (iss->prefetch.fetch(pc))
 #endif
     {
+        iss_insn_t *insn = iss->insn_cache.get_insn(pc);
+        if (insn == NULL) return;
+
+        if (!iss->decode.is_decoded(insn))
+        {
+#if !defined(CONFIG_GVSOC_ISS_TIMED)
+            if (!iss->prefetch.fetch(pc)) return;
+#endif
+
+            iss->decode.decode_pc(insn, insn->addr);
+        }
+
 #if defined(CONFIG_GVSOC_ISS_IRQ_AFTER_FETCH)
-        // An interrupt is taken on an instruction ready to go (CVA6 takes it at commit): not
-        // while the fetch of the instruction is still pending, e.g. after an xret,
-        // nor before the older instructions whose result comes later have committed (the
-        // check is then retried on the next cycle, in this handler)
+        if (_this->issue_window_full() ||
+            iss->timing.event_insn_issue_blocked(insn) ||
+            iss->regfile.scoreboard_insn_check(insn))
+        {
+            _this->issue_waiting = true;
+            return;
+        }
+#else
+        if (_this->issue_window_full()) return;
+
+#if defined(CONFIG_GVSOC_ISS_TIMED)
+        if (iss->timing.event_insn_issue_blocked(insn)) return;
+#endif
+
+        if (iss->regfile.scoreboard_insn_check(insn)) return;
+#endif
+
+#if defined(CONFIG_GVSOC_ISS_IRQ_AFTER_FETCH)
+        // An interrupt is taken on an instruction ready to go (CVA6 attaches it in decode and
+        // takes it at commit): not while the fetch of the instruction is still pending, e.g.
+        // after an xret, nor on an instruction waiting to issue (decoded before the interrupt
+        // came, it goes first), nor before the older instructions whose result comes later
+        // have committed (the check is then retried on the next cycle, in this handler)
         bool irq_deferred = false;
-        if (!_this->skip_irq_check)
+        bool waited = _this->issue_waiting;
+        if (waited)
+        {
+            // Waited at issue: it went past decode before, the interrupt is the next one's,
+            // checked once this one has issued
+            _this->issue_waiting = false;
+            irq_deferred = true;
+        }
+        else if (!_this->skip_irq_check)
         {
             irq_deferred = iss->timing.event_irq_deferred();
             if (!irq_deferred && _this->iss.irq.check()) return;
@@ -355,25 +394,6 @@ void ExecInOrder::exec_instr_check_all(vp::Block *__this, vp::ClockEvent *event)
             _this->switch_to_fast_mode();
         }
 #endif
-        iss_insn_t *insn = iss->insn_cache.get_insn(pc);
-        if (insn == NULL) return;
-
-        if (!iss->decode.is_decoded(insn))
-        {
-#if !defined(CONFIG_GVSOC_ISS_TIMED)
-            if (!iss->prefetch.fetch(pc)) return;
-#endif
-
-            iss->decode.decode_pc(insn, insn->addr);
-        }
-
-        if (_this->issue_window_full()) return;
-
-#if defined(CONFIG_GVSOC_ISS_TIMED)
-        if (iss->timing.event_insn_issue_blocked(insn)) return;
-#endif
-
-        if (iss->regfile.scoreboard_insn_check(insn)) return;
 
 #ifdef CONFIG_GVSOC_STATS_ACTIVE
         // Open the per-label duration window once the instruction's input
@@ -487,6 +507,16 @@ void ExecInOrder::exec_instr_check_all(vp::Block *__this, vp::ClockEvent *event)
         _this->insn_exec_power(insn);
 
         _this->dbg_unit_step_check();
+
+#if defined(CONFIG_GVSOC_ISS_IRQ_AFTER_FETCH)
+        // The interrupt the instruction waiting at issue let go is attached to the next one
+        // while this one issues: it can be taken from this cycle
+        if (waited && !_this->has_exception && !_this->pending_flush &&
+            !iss->timing.event_irq_deferred())
+        {
+            _this->iss.irq.check();
+        }
+#endif
     }
 
     // Check now register file access faults so that instruction is finished and properly displayed

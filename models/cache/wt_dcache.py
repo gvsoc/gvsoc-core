@@ -133,12 +133,25 @@ class WtDcacheConfig(Config):
         "Cycles from the acknowledge of a write to its slot sending another write"
     ))
     amo_latency: int = cfg_field(default=0, dump=True, desc=(
-        "Cycles added to the latency the next level reports for an atomic memory operation "
-        "(read-modify-write). An atomic waits for the store buffer and the write buffer to "
-        "drain and for the miss unit to be free, then goes to the next level."
+        "Cycles added to the latency of the accesses to the next level (amo_accesses) for an "
+        "atomic memory operation (read-modify-write). An atomic waits for the store buffer and "
+        "the write buffer to drain and for the miss unit to be free, then goes to the next "
+        "level."
     ))
     lrsc_latency: int = cfg_field(default=0, dump=True, desc=(
         "Same as amo_latency, for a load-reserved or a store-conditional"
+    ))
+    sc_fail_latency: int = cfg_field(default=-1, dump=True, desc=(
+        "Cycles a failing store-conditional takes once the stores are written, instead of the "
+        "access to the next level: the atomics filter in front of the memory, which holds the "
+        "reservations (axi_riscv_lrsc), answers it without going to the memory. -1: like one "
+        "which succeeds."
+    ))
+    amo_accesses: int = cfg_field(default=1, dump=True, desc=(
+        "Accesses to the next level an atomic memory operation costs, each with the latency "
+        "the next level reports: 2 when it is done by an atomics filter in front of the "
+        "memory (axi_riscv_atomics), which reads the word then writes it. A load-reserved or "
+        "a store-conditional is one access."
     ))
     flush_on_fence: bool = cfg_field(default=False, dump=True, desc=(
         "Flush the cache on every fence (CVA6 DcacheFlushOnFence), so that the core sees "

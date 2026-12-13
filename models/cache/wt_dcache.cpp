@@ -177,7 +177,7 @@ private:
     // Store of the bytes of one word: timing, and its data in the write buffer; returns the
     // cycles the core waits for it to enter the store buffer
     int64_t store_word(uint64_t addr, uint8_t *data, int size, int64_t now);
-    int64_t amo_timing(int64_t now, int64_t next_latency, bool lrsc);
+    int64_t amo_timing(int64_t now, int64_t next_latency, bool lrsc, bool sc_failed);
     // Cycle at which every store of the store buffer and of the write buffer is written
     int64_t drain_cycle();
     // The bytes of mask one write carries (write_chunks)
@@ -1207,13 +1207,23 @@ int64_t WtDcache::drain_cycle()
 }
 
 
-int64_t WtDcache::amo_timing(int64_t now, int64_t next_latency, bool lrsc)
+int64_t WtDcache::amo_timing(int64_t now, int64_t next_latency, bool lrsc, bool sc_failed)
 {
     // Atomics are done at commit by the miss unit, once the stores are written
     int64_t start = std::max(std::max(now + this->cfg.store_commit_delay, this->drain_cycle()),
         std::max(this->mshr_free, this->load_free));
-    int64_t done = start + next_latency +
-        (lrsc ? this->cfg.lrsc_latency : this->cfg.amo_latency);
+    // The latency of the target memory, once per access the atomic makes to it, none for a
+    // store-conditional which fails if the atomics filter answers it
+    int64_t done;
+    if (sc_failed && this->cfg.sc_fail_latency >= 0)
+    {
+        done = start + this->cfg.sc_fail_latency;
+    }
+    else
+    {
+        done = start + (lrsc ? next_latency : next_latency * this->cfg.amo_accesses) +
+            (lrsc ? this->cfg.lrsc_latency : this->cfg.amo_latency);
+    }
     this->mshr_free = done;
     this->load_free = done;
     this->last_load_done = std::max(this->last_load_done, done);
@@ -1371,8 +1381,16 @@ vp::IoReqStatus WtDcache::handle_amo(vp::IoReq *req, int64_t now)
         return status;
     }
 
+    // A store-conditional returns 0 if it succeeded
+    bool sc_failed = false;
+    if (opcode == vp::IoReqOpcode::SC && req->get_second_data() != nullptr)
+    {
+        uint64_t result = 0;
+        memcpy(&result, req->get_second_data(), std::min((uint64_t)8, req->get_size()));
+        sc_failed = result != 0;
+    }
     int64_t latency = this->amo_timing(now, req->get_full_latency(),
-        opcode == vp::IoReqOpcode::LR || opcode == vp::IoReqOpcode::SC);
+        opcode == vp::IoReqOpcode::LR || opcode == vp::IoReqOpcode::SC, sc_failed);
     req->inc_latency(latency - req->get_full_latency());
     return vp::IO_REQ_DONE;
 }

@@ -125,6 +125,16 @@ private:
     {
         std::vector<WbSlot> slots;
         std::vector<WbTx> txs;
+        // One bit per slot, kept in step with the slots by wb_slot_sync: the slots holding
+        // bytes (valid), the ones with dirty bytes and no write in flight (send) and the
+        // ones of a non-idempotent region holding bytes (ni)
+        uint32_t valid_mask = 0;
+        uint32_t send_mask = 0;
+        uint32_t ni_mask = 0;
+        // The last result of wb_next, valid until the state changes (a step, a slot
+        // changed): the cycle moving forward up to it does not change it
+        int64_t next = INT64_MAX;
+        bool next_valid = false;
         // Highest priority word of the round-robin arbiter picking the next word to send
         int rr;
         // First cycle not simulated yet
@@ -183,7 +193,9 @@ private:
     // Writes in flight at `cycle` (sent at or before it, their slot of the adapter not free)
     int wb_in_flight(WbState &st, int64_t cycle, int64_t *first_end);
     // The words which can be sent (dirty bytes, no write in flight)
-    static uint32_t wb_candidates(std::vector<WbSlot> &slots);
+    static uint32_t wb_candidates(WbState &st);
+    // Updates the masks of the state for slot i, after a change of its bytes
+    static void wb_slot_sync(WbState &st, int i);
     // Word the round-robin arbiter of the RTL picks among the ones of req
     int wb_arbitrate(WbState &st, uint32_t req);
     // Arms the event for the next cycle something happens in the write buffer, or a write
@@ -359,6 +371,8 @@ void WtDcache::reset(bool active)
             slot.seq = 0;
         }
         this->wb.txs.clear();
+        this->wb.valid_mask = this->wb.send_mask = this->wb.ni_mask = 0;
+        this->wb.next_valid = false;
         this->wb.rr = 0;
         this->wb.cycle = 0;
         this->wb.last_send = -1;
@@ -504,6 +518,11 @@ void WtDcache::overlay_wbuffer(uint64_t addr, uint8_t *buf, uint64_t size)
 {
     // The bytes not in the next level yet: the ones of the writes waiting for their cycle,
     // oldest first, then the words of the write buffer, newer
+    if (this->wb.valid_mask == 0 && this->write_txs.empty() && this->denied_write == nullptr &&
+        this->denied_rest.mask == 0)
+    {
+        return;
+    }
     auto overlay = [&](uint64_t word, uint64_t mask, const uint8_t *data)
     {
         uint64_t word_addr = word * this->word_size;
@@ -538,9 +557,12 @@ void WtDcache::overlay_wbuffer(uint64_t addr, uint8_t *buf, uint64_t size)
     {
         overlay(tx.word, tx.mask, tx.data);
     }
-    for (WbSlot &slot : this->wb.slots)
+    uint64_t first_word = addr / this->word_size;
+    uint64_t last_word = (addr + size - 1) / this->word_size;
+    for (uint32_t m = this->wb.valid_mask; m; m &= m - 1)
     {
-        if (slot.valid)
+        WbSlot &slot = this->wb.slots[__builtin_ctz(m)];
+        if (slot.word >= first_word && slot.word <= last_word)
         {
             overlay(slot.word, slot.valid, slot.data);
         }
@@ -850,33 +872,54 @@ int WtDcache::wb_in_flight(WbState &st, int64_t cycle, int64_t *first_end)
 
 // The words which can be sent: dirty bytes, no write in flight, and for the ones of a
 // non-idempotent region, the oldest of them only
-uint32_t WtDcache::wb_candidates(std::vector<WbSlot> &slots)
+uint32_t WtDcache::wb_candidates(WbState &st)
 {
-    uint32_t req = 0;
-    int ni_first = -1;
-    for (size_t i = 0; i < slots.size(); i++)
+    uint32_t req = st.send_mask & ~st.ni_mask;
+    if (st.ni_mask)
     {
-        WbSlot &slot = slots[i];
-        if (slot.ni && slot.valid && (ni_first == -1 || slot.seq < slots[ni_first].seq))
+        int ni_first = -1;
+        for (uint32_t m = st.ni_mask; m; m &= m - 1)
         {
-            ni_first = i;
+            int i = __builtin_ctz(m);
+            if (ni_first == -1 || st.slots[i].seq < st.slots[ni_first].seq)
+            {
+                ni_first = i;
+            }
         }
-    }
-    for (size_t i = 0; i < slots.size(); i++)
-    {
-        WbSlot &slot = slots[i];
-        if (slot.dirty && !slot.txblock && (!slot.ni || (int)i == ni_first))
-        {
-            req |= 1 << i;
-        }
+        req |= st.send_mask & (1u << ni_first);
     }
     return req;
 }
 
 
+void WtDcache::wb_slot_sync(WbState &st, int i)
+{
+    WbSlot &slot = st.slots[i];
+    uint32_t bit = 1u << i;
+    st.next_valid = false;
+    st.valid_mask = slot.valid ? st.valid_mask | bit : st.valid_mask & ~bit;
+    st.send_mask = slot.dirty && !slot.txblock ? st.send_mask | bit : st.send_mask & ~bit;
+    st.ni_mask = slot.ni && slot.valid ? st.ni_mask | bit : st.ni_mask & ~bit;
+}
+
+
 int64_t WtDcache::wb_next(WbState &st, int64_t from)
 {
+    // Every term below is at least `from`, and the writes in flight only end at the cycles
+    // it jumps to, so a result computed from an earlier cycle still holds while `from` has
+    // not gone past it
+    if (st.next_valid && st.next >= from)
+    {
+        return st.next;
+    }
     int64_t next = INT64_MAX;
+    if (st.txs.empty() && st.send_mask == 0)
+    {
+        // Nothing in flight, nothing to send
+        st.next = next;
+        st.next_valid = true;
+        return next;
+    }
 
     // A write released
     for (WbTx &tx : st.txs)
@@ -888,16 +931,13 @@ int64_t WtDcache::wb_next(WbState &st, int64_t from)
     }
 
     // A write sent: a word ready, a slot of the adapter free, one write per cycle
-    uint32_t req = wb_candidates(st.slots);
+    uint32_t req = wb_candidates(st);
     if (req)
     {
         int64_t send = INT64_MAX;
-        for (size_t i = 0; i < st.slots.size(); i++)
+        for (uint32_t m = req; m; m &= m - 1)
         {
-            if ((req >> i) & 1)
-            {
-                send = std::min(send, st.slots[i].ready);
-            }
+            send = std::min(send, st.slots[__builtin_ctz(m)].ready);
         }
         send = std::max(std::max(send, from), st.last_send + 1);
         int64_t first_end;
@@ -907,12 +947,15 @@ int64_t WtDcache::wb_next(WbState &st, int64_t from)
         }
         next = std::min(next, send);
     }
+    st.next = next;
+    st.next_valid = true;
     return next;
 }
 
 
 void WtDcache::wb_step(WbState &st, int64_t cycle, bool emit)
 {
+    st.next_valid = false;
     // The writes acknowledged: their bytes not stored again meanwhile leave the word, and go
     // to the line if the cache holds it; the word is free once it has no byte left
     for (WbTx &tx : st.txs)
@@ -942,6 +985,7 @@ void WtDcache::wb_step(WbState &st, int64_t cycle, bool emit)
             }
         }
         slot.valid &= ~freed;
+        wb_slot_sync(st, tx.slot);
         tx.released = true;
         st.last_done = std::max(st.last_done, tx.done);
     }
@@ -957,12 +1001,12 @@ void WtDcache::wb_step(WbState &st, int64_t cycle, bool emit)
         return;
     }
     uint32_t req = 0;
-    uint32_t candidates = wb_candidates(st.slots);
-    for (size_t i = 0; i < st.slots.size(); i++)
+    for (uint32_t m = wb_candidates(st); m; m &= m - 1)
     {
-        if (((candidates >> i) & 1) && st.slots[i].ready <= cycle)
+        int i = __builtin_ctz(m);
+        if (st.slots[i].ready <= cycle)
         {
-            req |= 1 << i;
+            req |= 1u << i;
         }
     }
     if (req == 0)
@@ -974,6 +1018,7 @@ void WtDcache::wb_step(WbState &st, int64_t cycle, bool emit)
     uint64_t chunk = this->cfg.write_chunks ? this->write_chunk(slot.dirty) : slot.dirty;
     slot.dirty &= ~chunk;
     slot.txblock |= chunk;
+    wb_slot_sync(st, index);
     st.last_send = cycle;
     st.txs.push_back({index, chunk, cycle, cycle + slot.write_cycles + this->cfg.write_free_delay,
         cycle + slot.write_cycles + this->cfg.write_tx_turnaround, false});
@@ -1014,7 +1059,7 @@ int64_t WtDcache::read_send(int64_t earliest)
     // The adapter takes no read while all the writes it can have in flight are: the write
     // buffer is looked ahead on a copy
     int64_t first_end;
-    if (wb_candidates(this->wb.slots) == 0 &&
+    if (wb_candidates(this->wb) == 0 &&
         this->wb_in_flight(this->wb, earliest, &first_end) < this->cfg.max_write_tx)
     {
         return earliest;
@@ -1075,9 +1120,10 @@ int64_t WtDcache::store_word(uint64_t addr, uint8_t *bytes, int size, int64_t no
     WbSlot *slot = nullptr;
     if (!ni)
     {
-        for (WbSlot &candidate : this->wb.slots)
+        for (uint32_t m = this->wb.valid_mask & ~this->wb.ni_mask; m; m &= m - 1)
         {
-            if (candidate.valid && !candidate.ni && candidate.word == word)
+            WbSlot &candidate = this->wb.slots[__builtin_ctz(m)];
+            if (candidate.word == word)
             {
                 slot = &candidate;
                 break;
@@ -1088,13 +1134,11 @@ int64_t WtDcache::store_word(uint64_t addr, uint8_t *bytes, int size, int64_t no
     {
         while (true)
         {
-            for (WbSlot &candidate : this->wb.slots)
+            uint32_t free_slots = ~this->wb.valid_mask &
+                (uint32_t)(((uint64_t)1 << this->cfg.wbuffer_depth) - 1);
+            if (free_slots)
             {
-                if (!candidate.valid)
-                {
-                    slot = &candidate;
-                    break;
-                }
+                slot = &this->wb.slots[__builtin_ctz(free_slots)];
             }
             if (slot != nullptr)
             {
@@ -1129,6 +1173,7 @@ int64_t WtDcache::store_word(uint64_t addr, uint8_t *bytes, int size, int64_t no
     {
         slot->data[offset + i] = bytes[i];
     }
+    wb_slot_sync(this->wb, slot - this->wb.slots.data());
 
     this->last_sb_leave = leave;
     if (this->cfg.store_buffer_depth > 0)

@@ -165,6 +165,31 @@ private:
     // Hold for one cycle the instruction reached by a jump which is split over
     // two fetch words of its line. Returns true if it is held.
     bool word_split_stall(iss_addr_t addr, iss_opcode_t opcode);
+#ifdef CONFIG_GVSOC_ISS_LSU_V2
+    // Config field ``fetch_ahead_bytes``: the fetch runs this many bytes ahead
+    // of the fetch word of the instruction being fetched (0: not modeled)
+    int ahead_bytes = 0;
+    // Line which was being executed when the next one was asked for ahead: the
+    // rest of its instructions are served from here
+    uint8_t prev_data[CONFIG_GVSOC_ISS_PREFETCH_SIZE];
+    iss_addr_t prev_start_addr;
+    // Fetch front: the line in the buffer came in at front_cycle, from its
+    // word front_word on, and the core fetches one word per cycle from then
+    int64_t front_cycle = 0;
+    iss_addr_t front_word = 0;
+    // Word a pending fill was sent for
+    iss_addr_t fill_word = 0;
+    // A line asked for ahead and answered at once is there from this cycle
+    int64_t ahead_ready_cycle = 0;
+    // First cycle the fetch FIFO had room for the next line, -1 if not yet
+    int64_t room_cycle = -1;
+    // Fetch with fetch_ahead_bytes. Returns false if the core is held.
+    bool fetch_fifo(iss_insn_t *insn, iss_addr_t phys_addr);
+    // Ask for the line which follows the buffer, the buffer going to prev_data
+    void fetch_ahead_fifo();
+    // Hold the core until the line asked for ahead is there
+    void wait_lookahead();
+#endif
     // Instruction being fetched, and whether the core jumped to it (it does not
     // follow the previous one)
     iss_insn_t *cur_fetch_insn = NULL;

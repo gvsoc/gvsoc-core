@@ -183,6 +183,17 @@ class RiscvConfig(Config):
         "when the loop ends with a compressed instruction in the upper half of a word. "
         "0 (default): the prefetch line size."
     ))
+    fetch_ahead_bytes: int = cfg_field(default=0, dump=True, desc=(
+        "Bytes a fetch FIFO lets the core fetch ahead of the instruction it decodes, "
+        "counted from the fetch word of that instruction (RI5CY with a 32-bit "
+        "instruction port: 12, its 4-word FIFO; needs fetch_width). The core fetches one "
+        "word per cycle from the cycle a line comes in, and asks for the next line once "
+        "its fetch gets there, within these bytes: compressed code runs ahead of it and "
+        "hides a few cycles of a fetch, 32-bit code asks for the next line while its "
+        "last instruction executes. The rest of the line keeps executing meanwhile. "
+        "0 (default): the next line is only asked for when it is needed (or as "
+        "fetch_lookahead says)."
+    ))
     scoreboard_waw_after_writeback: bool = cfg_field(default=False, dump=True, desc=(
         "True if an instruction which writes a register without reading it does not wait for a "
         "load whose value is already in that register and only waits out its load-use delay "

@@ -57,6 +57,8 @@ void PrefetchSingleLine::reset(bool active)
             this->iss.cfg.fetch_width : 0;
         this->lookahead_pending = false;
         this->lookahead_waiting = false;
+        this->ahead_bytes = this->fetch_width ? this->iss.cfg.fetch_ahead_bytes : 0;
+        this->ahead_ready_cycle = 0;
 #endif
 #ifdef CONFIG_PREFETCHER_FI
         if (!this->registered_with_fic)
@@ -128,13 +130,17 @@ bool PrefetchSingleLine::fetch_check_overflow(iss_insn_t *insn, int index)
         }
     }
 #ifdef CONFIG_GVSOC_ISS_LSU_V2
-    else if ((this->lookahead || this->tail_compressed_complete) &&
+    else if ((this->lookahead || this->ahead_bytes || this->tail_compressed_complete) &&
         index + 2 == CONFIG_GVSOC_ISS_PREFETCH_SIZE && (this->data[index] & 0x3) != 0x3)
     {
         // A compressed instruction in the last two bytes of the line: it is
         // complete, and the line after it is only fetched ahead, if at all.
         insn->opcode = *(uint16_t *)&this->data[index];
-        if (this->lookahead)
+        if (this->ahead_bytes)
+        {
+            this->fetch_ahead_fifo();
+        }
+        else if (this->lookahead)
         {
             this->fetch_ahead(addr, insn->opcode, addr + 2);
         }
@@ -416,8 +422,27 @@ int PrefetchSingleLine::fill(iss_addr_t addr)
     this->buffer_start_addr = aligned_addr;
 #ifdef CONFIG_GVSOC_ISS_LSU_V2
     this->ahead_insn_addr = -1;
+    if (unlikely(this->ahead_bytes))
+    {
+        // The fetch starts again from the word of this instruction
+        this->prev_start_addr = -(iss_addr_t)(2 * CONFIG_GVSOC_ISS_PREFETCH_SIZE);
+        this->ahead_ready_cycle = 0;
+        this->room_cycle = -1;
+        this->fill_word = addr & ~(iss_addr_t)(this->fetch_width - 1);
+    }
 #endif
-    return this->send_fetch_req(aligned_addr, this->data, CONFIG_GVSOC_ISS_PREFETCH_SIZE, false);
+    int err = this->send_fetch_req(aligned_addr, this->data, CONFIG_GVSOC_ISS_PREFETCH_SIZE, false);
+#ifdef CONFIG_GVSOC_ISS_LSU_V2
+    if (unlikely(this->ahead_bytes) && err == 0)
+    {
+        // The instruction is there now, after the stall of its latency: its
+        // word came in the cycle before
+        int64_t latency = this->fetch_req.get_full_latency();
+        this->front_cycle = this->iss.clock.get_cycles() + (latency > 1 ? latency : 0) - 1;
+        this->front_word = this->fill_word;
+    }
+#endif
+    return err;
 }
 
 #ifdef CONFIG_GVSOC_ISS_LSU_V2
@@ -479,6 +504,11 @@ void PrefetchSingleLine::fetch_response(vp::Block *__this, vp::IoReq *req)
         // The line fetched ahead is there. The core only has to be resumed if
         // it got to need it meanwhile, and then fetches again.
         _this->lookahead_pending = false;
+        if (unlikely(_this->ahead_bytes))
+        {
+            _this->front_cycle = _this->iss.clock.get_cycles();
+            _this->front_word = _this->buffer_start_addr;
+        }
         if (req->get_resp_status() == vp::IO_RESP_INVALID)
         {
             _this->flush();
@@ -503,6 +533,12 @@ void PrefetchSingleLine::fetch_response(vp::Block *__this, vp::IoReq *req)
     if (unlikely(_this->line_buffer))
     {
         _this->iss.exec.stall_cycles_inc(1);
+    }
+    if (unlikely(_this->ahead_bytes))
+    {
+        // The word of the instruction which needed the line is in
+        _this->front_cycle = _this->iss.clock.get_cycles();
+        _this->front_word = _this->fill_word;
     }
 #endif
 
@@ -597,6 +633,12 @@ bool PrefetchSingleLine::fetch(iss_reg_t addr)
     }
 
 #ifdef CONFIG_GVSOC_ISS_LSU_V2
+    if (unlikely(this->ahead_bytes))
+    {
+        this->current_pc = addr;
+        return this->fetch_fifo(insn, phys_addr);
+    }
+
     if (unlikely(phys_addr == this->ahead_insn_addr))
     {
         // The instruction which triggered the fetch of the next line
@@ -609,13 +651,7 @@ bool PrefetchSingleLine::fetch(iss_reg_t addr)
         // The line fetched ahead is not there yet: wait for it, whether it is
         // the one needed or not (a pending fetch cannot be cancelled). The
         // instruction is fetched again once it is.
-        if (!this->lookahead_waiting)
-        {
-            this->lookahead_waiting = true;
-            this->prefetch_insn = NULL;
-            this->fetch_stall_callback = NULL;
-            this->iss.exec.retain_inc();
-        }
+        this->wait_lookahead();
         return false;
     }
 #endif
@@ -648,6 +684,159 @@ bool PrefetchSingleLine::fetch(iss_reg_t addr)
 }
 
 
+#ifdef CONFIG_GVSOC_ISS_LSU_V2
+void PrefetchSingleLine::wait_lookahead()
+{
+    if (!this->lookahead_waiting)
+    {
+        this->lookahead_waiting = true;
+        this->prefetch_insn = NULL;
+        this->fetch_stall_callback = NULL;
+        this->iss.exec.retain_inc();
+    }
+}
+
+
+// Ask for the line which follows the one in the buffer, as the fetch of a core
+// with a fetch FIFO gets there (fetch_ahead_bytes). The buffer goes to
+// prev_data, from which the rest of its instructions are served meanwhile.
+void PrefetchSingleLine::fetch_ahead_fifo()
+{
+    memcpy(this->prev_data, this->data, CONFIG_GVSOC_ISS_PREFETCH_SIZE);
+    this->prev_start_addr = this->buffer_start_addr;
+    // The buffer holds physical addresses: the next line is the next physical
+    // one, as the fetch of the core without MMU modeled here
+    this->buffer_start_addr += CONFIG_GVSOC_ISS_PREFETCH_SIZE;
+    this->ahead_insn_addr = -1;
+    this->ahead_ready_cycle = 0;
+    this->room_cycle = -1;
+
+    this->trace.msg(vp::Trace::LEVEL_TRACE, "Fetch ahead (addr: 0x%lx)\n",
+        (unsigned long)this->buffer_start_addr);
+
+    // No stall now: the line is waited for when it is needed
+    int err = this->send_fetch_req(this->buffer_start_addr, this->data,
+        CONFIG_GVSOC_ISS_PREFETCH_SIZE, false, INT32_MAX);
+    if (err == -1)
+    {
+        this->lookahead_pending = true;
+    }
+    else if (err == 0)
+    {
+        int64_t now = this->iss.clock.get_cycles();
+        int64_t latency = this->fetch_req.get_full_latency();
+        if (latency > 1)
+        {
+            this->ahead_ready_cycle = now + latency;
+        }
+        this->front_cycle = now + (latency > 1 ? latency : 1);
+        this->front_word = this->buffer_start_addr;
+    }
+    else
+    {
+        this->flush();
+    }
+}
+
+
+// Cycles a fetch of the core comes before the request this model makes for an
+// instruction it needs: from the request to the instruction being decoded, a
+// line answered at once costs the core 2 cycles and the model none
+#define FETCH_AHEAD_PIPE 2
+
+bool PrefetchSingleLine::fetch_fifo(iss_insn_t *insn, iss_addr_t phys_addr)
+{
+    const iss_addr_t size = CONFIG_GVSOC_ISS_PREFETCH_SIZE;
+    int64_t now = this->iss.clock.get_cycles();
+
+    // The rest of the line the core was executing when it asked for the next one
+    iss_addr_t pidx = phys_addr - this->prev_start_addr;
+    if (pidx < size)
+    {
+        uint16_t low = *(uint16_t *)&this->prev_data[pidx];
+        if (pidx + 4 <= size || (low & 0x3) != 0x3)
+        {
+            insn->opcode = pidx + 4 <= size ? *(iss_opcode_t *)&this->prev_data[pidx] : low;
+            return !this->word_split_stall(phys_addr, insn->opcode);
+        }
+        // A 32-bit instruction whose upper half is in the next line
+        if (this->lookahead_pending)
+        {
+            this->wait_lookahead();
+            return false;
+        }
+        if (this->buffer_start_addr == this->prev_start_addr + size)
+        {
+            if (this->ahead_ready_cycle > now)
+            {
+                this->iss.exec.stall_cycles_inc(this->ahead_ready_cycle - now);
+            }
+            this->ahead_ready_cycle = 0;
+            insn->opcode = low | ((iss_opcode_t)*(uint16_t *)&this->data[0] << 16);
+            // Reached by a jump, its second word is only asked for once the
+            // first is in
+            return !this->word_split_stall(phys_addr, insn->opcode);
+        }
+    }
+
+    if (this->lookahead_pending)
+    {
+        // The next line is still on its way: wait for it, whether it is the one
+        // needed or not (a pending fetch cannot be cancelled)
+        this->wait_lookahead();
+        return false;
+    }
+
+    iss_addr_t index = phys_addr - this->buffer_start_addr;
+    if (index < size)
+    {
+        if (unlikely(this->ahead_ready_cycle > now))
+        {
+            // Asked for ahead and answered with a latency it has not hidden
+            this->iss.exec.stall_cycles_inc(this->ahead_ready_cycle - now);
+        }
+        this->ahead_ready_cycle = 0;
+
+        uint16_t low = *(uint16_t *)&this->data[index];
+        iss_addr_t insn_size = (low & 0x3) == 0x3 ? 4 : 2;
+        iss_addr_t line_end = this->buffer_start_addr + size;
+        iss_addr_t word = phys_addr & ~(iss_addr_t)(this->fetch_width - 1);
+        // The fetch gets to the next line once it has fetched the words of
+        // this one, one per cycle from the cycle it came in, and its FIFO has
+        // room for it. This model asks for a line it needs in the cycle it
+        // needs it, which stands for a fetch of the core FETCH_AHEAD_PIPE
+        // cycles earlier (its fetch stage and FIFO): a line is asked for ahead
+        // as many cycles after the fetch got there. An instruction reaching the
+        // end of the line needs the next one anyway.
+        bool room = word + this->ahead_bytes >= line_end;
+        if (room && this->room_cycle < 0)
+        {
+            this->room_cycle = now;
+        }
+        int64_t front_end = this->front_cycle +
+            (int64_t)((line_end - this->front_word) / this->fetch_width);
+        if (index + insn_size >= size || (room &&
+            now >= std::max(this->room_cycle, front_end) + FETCH_AHEAD_PIPE))
+        {
+            this->fetch_ahead_fifo();
+            // The instruction is now in prev_data
+            return this->fetch_fifo(insn, phys_addr);
+        }
+
+        if (index + insn_size <= size)
+        {
+            insn->opcode = index + 4 <= size ? *(iss_opcode_t *)&this->data[index] : low;
+            return !this->word_split_stall(phys_addr, insn->opcode);
+        }
+    }
+
+    // Outside the buffer (a jump), or split over its end: fetch it as without
+    // the FIFO
+    return this->fetch_refill(insn, phys_addr, index);
+}
+#endif
+
+
 void PrefetchSingleLine::flush()
 {
     // Make the buffer start one line below address 0: the offset of any fetch address from it is
@@ -658,6 +847,8 @@ void PrefetchSingleLine::flush()
     this->cur_fetch_insn = NULL;
 #ifdef CONFIG_GVSOC_ISS_LSU_V2
     this->ahead_insn_addr = -1;
+    this->prev_start_addr = -(iss_addr_t)(2 * CONFIG_GVSOC_ISS_PREFETCH_SIZE);
+    this->ahead_ready_cycle = 0;
 #endif
 }
 

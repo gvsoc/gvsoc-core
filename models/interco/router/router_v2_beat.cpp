@@ -187,6 +187,10 @@ public:
     // and their number
     InputPort *single_id_input[NB_CHANNELS] = {nullptr, nullptr};
     int single_id_count[NB_CHANNELS] = {0, 0};
+    // single_id_outputs: the input elected while blocked by the bursts of
+    // another input, which holds the channel until its burst opens (the AXI
+    // mux in front of the RTL ID remapper keeps its elected request valid)
+    InputPort *single_id_waiting[NB_CHANNELS] = {nullptr, nullptr};
     // Round-robin pointer of each channel: the input with the highest priority
     // the next time several of them want it. It moves past an input each time
     // that input is given a transaction, and only then: a pointer moving with
@@ -337,6 +341,17 @@ public:
     // (-1: none yet). When several outputs have a beat for the input, the next
     // one after it goes first.
     int resp_rr_last[NB_CHANNELS] = {-1, -1};
+    // Write addresses ahead: the addresses of the address-only write requests
+    // (io_v2_is_write_addr) the master sent ahead of their data, not taken
+    // yet by their output, and the number of those taken whose burst has not
+    // opened yet. Once the master sent one, each of its write bursts opens
+    // on the address it sent. write_addrs_ahead counts the accepted addresses
+    // whose first beat has not arrived yet: they are outstanding bursts of the
+    // input for max_pending_bursts_per_input, as an AW at the RTL crossbar.
+    std::deque<uint64_t> write_addrs;
+    int write_addrs_taken = 0;
+    int write_addrs_ahead = 0;
+    bool uses_write_addr = false;
 };
 
 class RouterBeat : public vp::Component, public vp::DebugMemIf
@@ -443,6 +458,37 @@ private:
     {
         return this->cfg.single_id_outputs && out->single_id_count[ch] > 0 &&
             out->single_id_input[ch] != in;
+    }
+    // single_id_outputs: another input, elected while blocked, holds the
+    // channel of the output, no other burst opens there before its own
+    // Write addresses ahead: the output the first write address `in` gave and
+    // which its output has not taken yet goes to (nullptr: none)
+    OutputPort *write_addr_output(InputPort *in);
+    // Write addresses ahead: take the write addresses given ahead of their data
+    void take_write_addrs(std::vector<bool> &aw_used, int64_t now);
+    // Write addresses ahead: the first beat of a write burst of `in` opens on an
+    // address its output already took
+    bool write_addr_taken(InputPort *in, const vp::IoReq *beat, const BurstEntry &slot) const
+    {
+        return beat->is_first && slot.is_write && in->uses_write_addr &&
+            in->write_addrs_taken > 0;
+    }
+    // Write addresses ahead: the first beat of a write burst of `in` waits for its
+    // address to be taken
+    bool write_addr_pending(InputPort *in, const vp::IoReq *beat, const BurstEntry &slot) const
+    {
+        return beat->is_first && slot.is_write && in->uses_write_addr &&
+            in->write_addrs_taken == 0;
+    }
+    // An address-only write request of `in`: queued until its output takes
+    // it (the input's address buffer, never full), consumed here
+    vp::IoReqStatus accept_write_addr(InputPort *in, vp::IoReq *req);
+    // An address-only write request came on some input
+    bool write_addrs_used = false;
+    bool single_id_held(InputPort *in, OutputPort *out, int ch) const
+    {
+        return this->cfg.single_id_outputs && out->single_id_waiting[ch] != nullptr &&
+            out->single_id_waiting[ch] != in;
     }
     // rr_arb_tree: the input elected among the candidates for this channel
     // of this output, and the candidates (bit i for input i)
@@ -1111,6 +1157,11 @@ vp::IoReqStatus RouterBeat::req_muxed(vp::Block *__this, vp::IoReq *req, int por
         port, req->get_addr(), size, is_write ? 1 : 0,
         (long)req->burst_id, req->is_first ? 1 : 0, req->is_last ? 1 : 0);
 
+    if (vp::io_v2_is_write_addr(req))
+    {
+        return _this->accept_write_addr(in, req);
+    }
+
     // Size check is direction-asymmetric: a write beat fits in `width`, but a
     // read request carries the full burst size and may exceed `width` — the
     // response is then chunked into beats by the downstream adapter.
@@ -1179,6 +1230,11 @@ vp::IoReqStatus RouterBeat::req_muxed(vp::Block *__this, vp::IoReq *req, int por
             return vp::IO_REQ_DENIED;
         }
         in->nb_outstanding_bursts[_this->channel_of(is_write)]++;
+        // The burst's address was sent ahead: it now counts as outstanding
+        if (is_write && in->write_addrs_ahead > 0)
+        {
+            in->write_addrs_ahead--;
+        }
         BurstEntry &slot = (*slot_idx);
         slot.input = in;
         slot.output_id = -1;                          // decoded later by fsm
@@ -1283,7 +1339,10 @@ bool RouterBeat::is_candidate(InputPort *in, OutputPort *out, int ch, int64_t no
     if (!ignore_lock && out->elected_input[ch] != nullptr && out->elected_input[ch] != in)
         return false;
     if (beat->is_first && this->out_full(out, ch, now)) return false;
-    if (beat->is_first && this->single_id_blocked(in, out, ch)) return false;
+    if (this->write_addr_pending(in, beat, slot)) return false;
+    bool taken = this->write_addr_taken(in, beat, slot);
+    if (beat->is_first && !taken && this->single_id_blocked(in, out, ch)) return false;
+    if (beat->is_first && !taken && this->single_id_held(in, out, ch)) return false;
     // Without lock-in, a request the output cannot take in its direction is
     // not elected
     if (beat->is_first && !this->cfg.lock_in &&
@@ -1438,6 +1497,92 @@ void RouterBeat::update_write_order(OutputPort *out, int64_t now)
     }
 }
 
+vp::IoReqStatus RouterBeat::accept_write_addr(InputPort *in, vp::IoReq *req)
+{
+    // The router keeps no pointer to the request, which stays its master's:
+    // only the address is needed, to elect it on its output (AW channel).
+    // It is not forwarded: the outputs see the burst from its first beat.
+    // An accepted address is an outstanding write burst of the input: over
+    // the input's budget, it is denied and the master retried when a burst
+    // of the input completes.
+    int ch = this->channel_of(true);
+    if (this->max_pending_per_input > 0 &&
+        in->nb_outstanding_bursts[ch] + in->write_addrs_ahead >= this->max_pending_per_input)
+    {
+        this->trace.msg(vp::Trace::LEVEL_TRACE,
+            "Write address denied, input at its burst budget (input: %d, addr: 0x%lx)\n",
+            in->id, req->get_addr());
+        in->denied_upstream = true;
+        return vp::IO_REQ_DENIED;
+    }
+    this->trace.msg(vp::Trace::LEVEL_TRACE,
+        "Write address ahead (input: %d, addr: 0x%lx, size: %lu, burst_id: %ld)\n",
+        in->id, req->get_addr(), req->get_size(), (long)req->burst_id);
+    in->uses_write_addr = true;
+    in->write_addrs.push_back(req->get_addr());
+    in->write_addrs_ahead++;
+    this->write_addrs_used = true;
+    this->schedule_fsm(true);
+    return vp::IO_REQ_GRANTED;
+}
+
+OutputPort *RouterBeat::write_addr_output(InputPort *in)
+{
+    if (in->write_addrs.empty()) return nullptr;
+    vp::MappingTreeEntry *mapping = this->mapping_tree.get(in->write_addrs.front(), 1, true);
+    if (!mapping || mapping->id == this->error_id || !this->entries[mapping->id]->bus.is_bound())
+    {
+        return nullptr;
+    }
+    return this->entries[mapping->id];
+}
+
+// The write addresses given ahead of their data are taken in order, one per
+// cycle and output (its AW channel). With single_id_outputs, an address takes
+// the ID of the output for its burst as the burst's first beat would: it waits
+// while another input has bursts in flight there, keeping the output when it
+// is elected (lock-in), and from then on the bursts of the other inputs wait
+// for it. An address going nowhere is dropped: its burst gets the error
+// answer of its first beat, which is decoded before anything else.
+void RouterBeat::take_write_addrs(std::vector<bool> &aw_used, int64_t now)
+{
+    int ch = this->channel_of(true);
+    for (int i = 0; i < (int)this->inputs.size(); i++)
+    {
+        InputPort *in = this->inputs[i];
+        if (in->write_addrs.empty()) continue;
+        OutputPort *out = this->write_addr_output(in);
+        if (out == nullptr)
+        {
+            // Its first beat takes the error path, which does not look at it
+            in->write_addrs.pop_front();
+            continue;
+        }
+        if (aw_used[out->id]) continue;
+        if (this->single_id_held(in, out, ch)) continue;
+        if (this->single_id_blocked(in, out, ch))
+        {
+            if (out->single_id_waiting[ch] == nullptr && this->wins_election(i, out, ch, now))
+            {
+                out->single_id_waiting[ch] = in;
+            }
+            continue;
+        }
+        aw_used[out->id] = true;
+        this->trace.msg(vp::Trace::LEVEL_TRACE, "Write address taken (input: %d, addr: 0x%lx)\n",
+            i, in->write_addrs.front());
+        in->write_addrs.pop_front();
+        in->write_addrs_taken++;
+        if (this->cfg.single_id_outputs)
+        {
+            out->single_id_input[ch] = in;
+            out->single_id_count[ch]++;
+            if (out->single_id_waiting[ch] == in) out->single_id_waiting[ch] = nullptr;
+        }
+        out->rr_next[ch] = (i + 1) % (int)this->inputs.size();
+    }
+}
+
 bool RouterBeat::wins_election(int input_idx, OutputPort *out, int ch, int64_t now)
 {
     int n = (int)this->inputs.size();
@@ -1446,7 +1591,10 @@ bool RouterBeat::wins_election(int input_idx, OutputPort *out, int ch, int64_t n
     {
         if (j == input_idx) continue;
         if ((j - out->rr_next[ch] + n) % n < rank &&
-            this->is_candidate(this->inputs[j], out, ch, now))
+            (this->is_candidate(this->inputs[j], out, ch, now) ||
+             (ch == this->channel_of(true) && this->write_addr_output(this->inputs[j]) == out &&
+              !this->single_id_blocked(this->inputs[j], out, ch) &&
+              !this->single_id_held(this->inputs[j], out, ch))))
         {
             return false;
         }
@@ -1576,6 +1724,30 @@ void RouterBeat::fsm_handler(vp::Block *__this, vp::ClockEvent *event)
         OutputPort *out = _this->entries[slot.output_id];
         int ch = slot.channel;
 
+        // Write addresses ahead: the address of the burst is not taken yet
+        if (_this->write_addr_pending(in, beat, slot)) continue;
+        // Write addresses ahead: its address was taken, with the ID
+        bool addr_taken = _this->write_addr_taken(in, beat, slot);
+        // These come before the checks of the channel the data beats lock: the
+        // address of a burst is elected on its own channel (AW), while the
+        // beats of another burst are going.
+        // Another input elected while blocked holds the output
+        if (beat->is_first && !addr_taken && _this->single_id_held(in, out, ch)) continue;
+        // Another input's bursts are in flight on the output: wait for them.
+        // Elected anyway, the input holds the output until they are done, as
+        // the RTL AXI mux keeps its elected request in front of the ID
+        // remapper: the other inputs only finish the bursts they have in flight
+        if (beat->is_first && !addr_taken && _this->single_id_blocked(in, out, ch))
+        {
+            if (out->single_id_waiting[ch] == nullptr && !_this->cfg.rr_arb_tree &&
+                _this->axi_nb_leaves == 0 && !(write_order && ch == _this->channel_of(true)) &&
+                _this->wins_election(i, out, ch, now))
+            {
+                out->single_id_waiting[ch] = in;
+            }
+            continue;
+        }
+
         if (out->stalled[ch]) continue;
         if (out->elected_input[ch] != nullptr && out->elected_input[ch] != in) continue;
         if (output_used[slot.output_id][ch]) continue;
@@ -1586,8 +1758,6 @@ void RouterBeat::fsm_handler(vp::Block *__this, vp::ClockEvent *event)
         // Same ID to another output: wait for the bursts in flight
         if (beat->is_first && _this->cfg.axi_id_ordering && in->id_count[ch] > 0 &&
             in->id_output[ch] != slot.output_id) continue;
-        // Another input's bursts are in flight on the output: wait for them
-        if (beat->is_first && _this->single_id_blocked(in, out, ch)) continue;
         bool ordered = write_order && ch == _this->channel_of(true);
         bool axi_arb = _this->axi_nb_leaves > 0 && !ordered;
         if (axi_arb && _this->axi_node_winner(out, ch, now) != i) continue;
@@ -1643,11 +1813,18 @@ void RouterBeat::fsm_handler(vp::Block *__this, vp::ClockEvent *event)
             in->id_count[ch]++;
             slot.counted_on_id = true;
         }
-        if (beat->is_first && _this->cfg.single_id_outputs)
+        if (addr_taken)
+        {
+            // Counted on the ID when its address was taken
+            in->write_addrs_taken--;
+            slot.counted_on_single_id = _this->cfg.single_id_outputs;
+        }
+        else if (beat->is_first && _this->cfg.single_id_outputs)
         {
             out->single_id_input[ch] = in;
             out->single_id_count[ch]++;
             slot.counted_on_single_id = true;
+            if (out->single_id_waiting[ch] == in) out->single_id_waiting[ch] = nullptr;
         }
         vp::IoReqStatus st = _this->forward_beat(in, out, slot_idx, beat);
         if (st == vp::IO_REQ_GRANTED)
@@ -1685,11 +1862,20 @@ void RouterBeat::fsm_handler(vp::Block *__this, vp::ClockEvent *event)
         }
     }
 
+    // The write addresses sent ahead, after the beats, so that a burst
+    // arriving this cycle on another input competes with them
+    if (_this->write_addrs_used)
+    {
+        std::vector<bool> aw_used(_this->entries.size(), false);
+        _this->take_write_addrs(aw_used, now);
+    }
+
     _this->in_election = false;
 
     bool any_pending = false;
     for (auto *in : _this->inputs)
     {
+        if (!in->write_addrs.empty()) { any_pending = true; break; }
         for (InputPort::Queue &queue : in->queue)
         {
             if (!queue.pending.empty()) { any_pending = true; break; }

@@ -172,6 +172,14 @@ public:
     // (lock_in) because the output could not take its elected request
     int rr_q[NB_CHANNELS] = {0, 0};
     int locked_input[NB_CHANNELS] = {-1, -1};
+    // arb_fair_tree: the input elected while blocked (single_id_outputs) and
+    // the inputs requesting when it was, which its grant moves the pointers over
+    InputPort *fair_lock_input[NB_CHANNELS] = {nullptr, nullptr};
+    uint64_t fair_lock_inputs[NB_CHANNELS] = {0, 0};
+    // arb_fair_tree: cycle of the last grant, and the cycle the slots of the
+    // input elected while blocked are taken again (-1: they are final)
+    int64_t fair_grant_cycle[NB_CHANNELS] = {-1, -1};
+    int64_t fair_lock_refresh[NB_CHANNELS] = {-1, -1};
     // axi_node_arb: grant counter of each channel, which steers the tree
     int axi_cnt[NB_CHANNELS] = {0, 0};
     // Input currently holding this output for a burst, per channel; nullptr when
@@ -187,6 +195,13 @@ public:
     // and their number
     InputPort *single_id_input[NB_CHANNELS] = {nullptr, nullptr};
     int single_id_count[NB_CHANNELS] = {0, 0};
+    // single_id_initiators: the initiator of these bursts, on an input whose
+    // initiators are IDs of their own (nullptr otherwise)
+    void *single_id_initiator[NB_CHANNELS] = {nullptr, nullptr};
+    // single_id_outputs: the cycle the last burst in flight of each channel
+    // completed. The RTL ID remapper frees its slot on the clock edge after
+    // the last response: another ID only goes from the next cycle.
+    int64_t single_id_free_cycle[NB_CHANNELS] = {-1, -1};
     // single_id_outputs: the input elected while blocked by the bursts of
     // another input, which holds the channel until its burst opens (the AXI
     // mux in front of the RTL ID remapper keeps its elected request valid)
@@ -354,6 +369,16 @@ public:
     int write_addrs_taken = 0;
     int write_addrs_ahead = 0;
     bool uses_write_addr = false;
+    // ar_handshake: the input's read addresses are granted to the master only
+    // when they go to their output. The read the input queued while its master
+    // still holds it (denied), and set while the router retries the master so
+    // that it re-sends it, to be granted.
+    bool ar_handshake = false;
+    // single_id_initiators: each initiator of the input (req->initiator) is
+    // an AXI ID of its own, as the cores behind per2axi
+    bool id_by_initiator = false;
+    vp::IoReq *presented = nullptr;
+    bool presented_go = false;
 };
 
 class RouterBeat : public vp::Component, public vp::DebugMemIf
@@ -463,10 +488,20 @@ private:
     }
     // single_id_outputs: bursts of another input are in flight on this
     // channel of the output, a new burst of this input waits for them
-    bool single_id_blocked(InputPort *in, OutputPort *out, int ch) const
+    // single_id_initiators: the initiator of the head of the channel of `in`,
+    // the ID it opens its burst with (nullptr: the input's own ID)
+    void *head_initiator(InputPort *in, int ch) const
     {
-        return this->cfg.single_id_outputs && out->single_id_count[ch] > 0 &&
-            out->single_id_input[ch] != in;
+        if (!in->id_by_initiator || in->queue[ch].pending.empty()) return nullptr;
+        return in->queue[ch].pending.front().req->initiator;
+    }
+    bool single_id_blocked(InputPort *in, OutputPort *out, int ch)
+    {
+        return this->cfg.single_id_outputs &&
+            (out->single_id_input[ch] != in ||
+             (in->id_by_initiator && out->single_id_initiator[ch] != this->head_initiator(in, ch))) &&
+            (out->single_id_count[ch] > 0 ||
+             out->single_id_free_cycle[ch] == this->clock.get_cycles());
     }
     // single_id_outputs: another input, elected while blocked, holds the
     // channel of the output, no other burst opens there before its own
@@ -513,6 +548,18 @@ private:
     // of arb_groups, which inputs sharing one take in turn.
     int rr_rank(OutputPort *out, int ch, int i);
     void rr_grant(OutputPort *out, int ch, int i);
+    // arb_fair_tree: the inputs requesting the channel of the output, blocked
+    // ones included (bit j for input j)
+    uint64_t requesting_inputs(OutputPort *out, int ch, int64_t now);
+    // arb_fair_tree: the input elected while blocked in the cycle of a grant
+    // takes the slots requesting the next cycle, when the RTL arbiter locks
+    void fair_lock_update(OutputPort *out, int ch, InputPort *in, int64_t now);
+    // arb_fair_tree: input `in` is elected while blocked, the output keeps it
+    void fair_lock(OutputPort *out, int ch, InputPort *in, int64_t now);
+    // ar_handshake: the read `beat` the election takes from input `in` was
+    // presented, not granted: retry the master, which re-sends it inside the
+    // call, and grant it now
+    void take_presented(InputPort *in, vp::IoReq *beat);
     // arb_groups: slot of each input, its place among the inputs of its slot,
     // the number of inputs of each slot and the number of slots
     std::vector<int> arb_slot;
@@ -798,6 +845,10 @@ RouterBeat::RouterBeat(vp::ComponentConf &config)
         this->arb_member.push_back(this->arb_slot_size[slot]++);
     }
     this->arb_nb_slots = (int)this->arb_slot_size.size();
+    if (this->cfg.arb_fair_tree && nb_input > 64)
+    {
+        this->trace.fatal("arb_fair_tree supports up to 64 inputs (%d)\n", nb_input);
+    }
     this->max_pending_per_input = this->cfg.max_pending_bursts_per_input;
     if (this->max_pending_per_input < 0)
     {
@@ -837,6 +888,30 @@ RouterBeat::RouterBeat(vp::ComponentConf &config)
         this->inputs[i] = in;
         this->new_slave_port(name, &in->itf, this);
     }
+    // Per-input flags, 0 or 1 each, comma-separated
+    auto input_flags = [&](const char *list_str, const char *name, auto set)
+    {
+        if (list_str == nullptr || list_str[0] == 0) return;
+        std::string list = list_str;
+        size_t pos = 0;
+        int i = 0;
+        while (pos <= list.size())
+        {
+            size_t end = list.find(',', pos);
+            if (end == std::string::npos) end = list.size();
+            if (i < nb_input) set(this->inputs[i], std::stoi(list.substr(pos, end - pos)) != 0);
+            i++;
+            pos = end + 1;
+        }
+        if (i != nb_input)
+        {
+            this->trace.fatal("%s gives %d values for %d inputs\n", name, i, nb_input);
+        }
+    };
+    input_flags(this->cfg.ar_handshake, "ar_handshake",
+        [](InputPort *in, bool v) { in->ar_handshake = v; });
+    input_flags(this->cfg.single_id_initiators, "single_id_initiators",
+        [](InputPort *in, bool v) { in->id_by_initiator = v; });
 
     for (int mapping_id = 0; mapping_id < (int)this->cfg.mappings_count; mapping_id++)
     {
@@ -915,7 +990,11 @@ void RouterBeat::free_burst_slot(BurstEntry *slot_ptr)
     slot.counted_on_id = false;
     if (slot.counted_on_single_id && slot.output_id >= 0)
     {
-        this->entries[slot.output_id]->single_id_count[slot.channel]--;
+        OutputPort *out = this->entries[slot.output_id];
+        if (--out->single_id_count[slot.channel] == 0)
+        {
+            out->single_id_free_cycle[slot.channel] = this->clock.get_cycles();
+        }
     }
     slot.counted_on_single_id = false;
     if (slot.counted_on_output && slot.output_id >= 0)
@@ -1221,6 +1300,23 @@ vp::IoReqStatus RouterBeat::req_muxed(vp::Block *__this, vp::IoReq *req, int por
         return _this->accept_write_addr(in, req);
     }
 
+    // ar_handshake: the master re-sends the read it holds, queued here. It is
+    // granted when the router retried it to take it, else it stays held.
+    if (in->presented != nullptr && req == in->presented)
+    {
+        if (!in->presented_go) return vp::IO_REQ_DENIED;
+        in->presented = nullptr;
+        in->presented_go = false;
+        return vp::IO_REQ_GRANTED;
+    }
+    // A master holds one read at a time: another one waits for the retry
+    bool held_read = in->ar_handshake && !is_write && req->is_first && req->is_last;
+    if (held_read && in->presented != nullptr)
+    {
+        in->denied_upstream = true;
+        return vp::IO_REQ_DENIED;
+    }
+
     // Size check is direction-asymmetric: a write beat fits in `width`, but a
     // read request carries the full burst size and may exceed `width` — the
     // response is then chunked into beats by the downstream adapter.
@@ -1356,7 +1452,25 @@ vp::IoReqStatus RouterBeat::req_muxed(vp::Block *__this, vp::IoReq *req, int por
     }
 
     _this->schedule_fsm(true);
+    if (held_read)
+    {
+        // Queued for the election, but the master keeps it until it goes
+        in->presented = req;
+        return vp::IO_REQ_DENIED;
+    }
     return vp::IO_REQ_GRANTED;
+}
+
+void RouterBeat::take_presented(InputPort *in, vp::IoReq *beat)
+{
+    if (in->presented != beat) return;
+    in->presented_go = true;
+    in->itf.retry(vp::IO_RETRY_READ);
+    if (in->presented != nullptr)
+    {
+        this->trace.fatal("input %d did not re-send its read inside retry() (addr: 0x%lx)\n",
+            in->id, beat->get_addr());
+    }
 }
 
 bool RouterBeat::is_candidate(InputPort *in, OutputPort *out, int ch, int64_t now,
@@ -1627,9 +1741,12 @@ void RouterBeat::take_write_addrs(std::vector<bool> &aw_used, int64_t now)
         if (this->single_id_held(in, out, ch)) continue;
         if (this->single_id_blocked(in, out, ch))
         {
+            this->fair_lock_update(out, ch, in, now);
             if (out->single_id_waiting[ch] == nullptr && this->wins_election(i, out, ch, now,
                 true))
             {
+                // The slots requesting before it holds the output
+                this->fair_lock(out, ch, in, now);
                 out->single_id_waiting[ch] = in;
             }
             continue;
@@ -1642,6 +1759,7 @@ void RouterBeat::take_write_addrs(std::vector<bool> &aw_used, int64_t now)
         if (this->cfg.single_id_outputs)
         {
             out->single_id_input[ch] = in;
+            out->single_id_initiator[ch] = nullptr;
             out->single_id_count[ch]++;
             if (out->single_id_waiting[ch] == in) out->single_id_waiting[ch] = nullptr;
         }
@@ -1653,14 +1771,117 @@ int RouterBeat::rr_rank(OutputPort *out, int ch, int i)
 {
     int slot = this->arb_slot[i];
     int size = this->arb_slot_size[slot];
+    if (this->cfg.arb_fair_tree)
+    {
+        // Each node of the binary tree of the slots takes its right child
+        // when the bit of the pointer for its level is set (and it requests),
+        // its left one otherwise: the order is the slot XOR the pointer. The
+        // same within the slot, for the tree of the mux merging its inputs.
+        return (slot ^ out->rr_next[ch]) * (int)this->inputs.size() +
+            (this->arb_member[i] ^ out->rr_inner[ch][slot]);
+    }
     int rank = (slot - out->rr_next[ch] + this->arb_nb_slots) % this->arb_nb_slots;
     return rank * (int)this->inputs.size() +
         (this->arb_member[i] - out->rr_inner[ch][slot] + size) % size;
 }
 
+uint64_t RouterBeat::requesting_inputs(OutputPort *out, int ch, int64_t now)
+{
+    uint64_t inputs = 0;
+    for (int j = 0; j < (int)this->inputs.size(); j++)
+    {
+        InputPort *in = this->inputs[j];
+        // The burst holding the channel for its beats does not stop the
+        // others from requesting the address channel
+        if (this->is_candidate(in, out, ch, now, true, true) ||
+            (ch == this->channel_of(true) && this->write_addr_output(in) == out &&
+             !this->single_id_held(in, out, ch)))
+        {
+            inputs |= (uint64_t)1 << j;
+        }
+    }
+    return inputs;
+}
+
+void RouterBeat::fair_lock(OutputPort *out, int ch, InputPort *in, int64_t now)
+{
+    if (!this->cfg.arb_fair_tree) return;
+    out->fair_lock_input[ch] = in;
+    out->fair_lock_inputs[ch] = this->requesting_inputs(out, ch, now) |
+        ((uint64_t)1 << this->input_index(in));
+    // Elected in the cycle of a grant, the RTL arbiter is not locked yet: it
+    // locks the next cycle (its output valid, not ready) and registers the
+    // requests of that cycle
+    out->fair_lock_refresh[ch] = out->fair_grant_cycle[ch] == now ? now + 1 : -1;
+}
+
+void RouterBeat::fair_lock_update(OutputPort *out, int ch, InputPort *in, int64_t now)
+{
+    if (out->fair_lock_input[ch] != in || out->fair_lock_refresh[ch] != now) return;
+    out->fair_lock_refresh[ch] = -1;
+    // The others are not candidates while an input holds the output: look at
+    // them as if it did not
+    InputPort *held = out->single_id_waiting[ch];
+    out->single_id_waiting[ch] = nullptr;
+    out->fair_lock_inputs[ch] = this->requesting_inputs(out, ch, now) |
+        ((uint64_t)1 << this->input_index(in));
+    out->single_id_waiting[ch] = held;
+}
+
+// The first one after `cur` in `set` (bit k for k), else the lowest one, as
+// the RTL rr_arb_tree with FairArb moves its pointer; `cur` if the set is empty
+static int fair_next(uint64_t set, int cur, int n)
+{
+    for (int k = cur + 1; k < n; k++)
+    {
+        if (set & ((uint64_t)1 << k)) return k;
+    }
+    for (int k = 0; k <= cur && k < n; k++)
+    {
+        if (set & ((uint64_t)1 << k)) return k;
+    }
+    return cur;
+}
+
 void RouterBeat::rr_grant(OutputPort *out, int ch, int i)
 {
     int slot = this->arb_slot[i];
+    if (this->cfg.arb_fair_tree)
+    {
+        // The pointers go to the first requesting slot after them, and within
+        // the slot to its first requesting input after it: the inputs
+        // requesting now, or, for an input the output kept while blocked
+        // (lock-in), those requesting when it was elected. An input granted
+        // alone, or elected alone while blocked, keeps the priority.
+        uint64_t inputs;
+        if (out->fair_lock_input[ch] == this->inputs[i])
+        {
+            inputs = out->fair_lock_inputs[ch];
+        }
+        else
+        {
+            inputs = this->requesting_inputs(out, ch, this->clock.get_cycles()) |
+                ((uint64_t)1 << i);
+        }
+        out->fair_lock_input[ch] = nullptr;
+        out->fair_lock_refresh[ch] = -1;
+        out->fair_grant_cycle[ch] = this->clock.get_cycles();
+        uint64_t slots = 0, members = 0;
+        for (int j = 0; j < (int)this->inputs.size(); j++)
+        {
+            if (!(inputs & ((uint64_t)1 << j))) continue;
+            slots |= (uint64_t)1 << this->arb_slot[j];
+            if (this->arb_slot[j] == slot) members |= (uint64_t)1 << this->arb_member[j];
+        }
+        int cur = out->rr_next[ch];
+        out->rr_next[ch] = fair_next(slots, cur, this->arb_nb_slots);
+        out->rr_inner[ch][slot] = fair_next(members, out->rr_inner[ch][slot],
+            this->arb_slot_size[slot]);
+        this->trace.msg(vp::Trace::LEVEL_DEBUG, "Fair grant (input: %d, channel: %d, inputs: "
+            "0x%lx, pointer: %d -> %d, inner: %d)\n", i, ch, inputs, cur, out->rr_next[ch],
+            out->rr_inner[ch][slot]);
+        return;
+    }
     out->rr_next[ch] = (slot + 1) % this->arb_nb_slots;
     out->rr_inner[ch][slot] = (this->arb_member[i] + 1) % this->arb_slot_size[slot];
 }
@@ -1751,6 +1972,7 @@ void RouterBeat::fsm_handler(vp::Block *__this, vp::ClockEvent *event)
                 !_this->entries[mapping->id]->bus.is_bound())
             {
                 _this->stat_errors++;
+                _this->take_presented(in, beat);
                 bool err_is_pure_write = beat->get_opcode() == vp::WRITE;
                 bool err_is_last = beat->is_last;
                 uint64_t err_size = beat->get_size();
@@ -1827,6 +2049,7 @@ void RouterBeat::fsm_handler(vp::Block *__this, vp::ClockEvent *event)
         // remapper: the other inputs only finish the bursts they have in flight
         if (beat->is_first && !addr_taken && _this->single_id_blocked(in, out, ch))
         {
+            _this->fair_lock_update(out, ch, in, now);
             if (out->single_id_waiting[ch] == nullptr && !_this->cfg.rr_arb_tree &&
                 _this->axi_nb_leaves == 0 && !(write_order && ch == _this->channel_of(true)) &&
                 _this->wins_election(i, out, ch, now, true))
@@ -1834,6 +2057,8 @@ void RouterBeat::fsm_handler(vp::Block *__this, vp::ClockEvent *event)
                 _this->trace.msg(vp::Trace::LEVEL_TRACE, "Elected while the output is held by "
                     "another ID (input: %d, output: %d, addr: 0x%lx)\n", i, out->id,
                     beat->get_addr());
+                // The slots requesting before it holds the output
+                _this->fair_lock(out, ch, in, now);
                 out->single_id_waiting[ch] = in;
             }
             continue;
@@ -1914,6 +2139,7 @@ void RouterBeat::fsm_handler(vp::Block *__this, vp::ClockEvent *event)
         else if (beat->is_first && _this->cfg.single_id_outputs)
         {
             out->single_id_input[ch] = in;
+            out->single_id_initiator[ch] = in->id_by_initiator ? beat->initiator : nullptr;
             out->single_id_count[ch]++;
             slot.counted_on_single_id = true;
             if (out->single_id_waiting[ch] == in) out->single_id_waiting[ch] = nullptr;
@@ -1924,6 +2150,8 @@ void RouterBeat::fsm_handler(vp::Block *__this, vp::ClockEvent *event)
                 "addr: 0x%lx, size: %lu, write: %d)\n", i, out->id, beat->get_addr(),
                 beat->get_size(), beat->get_is_write());
         }
+        // ar_handshake: the read goes, the master has it accepted now
+        _this->take_presented(in, beat);
         vp::IoReqStatus st = _this->forward_beat(in, out, slot_idx, beat);
         if (st == vp::IO_REQ_GRANTED)
         {
@@ -1939,7 +2167,9 @@ void RouterBeat::fsm_handler(vp::Block *__this, vp::ClockEvent *event)
         // without another election): the others go first next time.
         if (opens_burst)
         {
-            _this->rr_grant(out, ch, i);
+            // arb_fair_tree: the address of the burst got the turn when it
+            // was taken (AW), its data does not go through the arbiter
+            if (!(_this->cfg.arb_fair_tree && addr_taken)) _this->rr_grant(out, ch, i);
             if (axi_arb && st == vp::IO_REQ_GRANTED)
             {
                 out->axi_cnt[ch] = (out->axi_cnt[ch] + 1) % _this->axi_nb_leaves;

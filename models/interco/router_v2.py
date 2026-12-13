@@ -315,6 +315,31 @@ class RouterConfig(Config, HasSize):
         "keeping their own transactions (their own ID with single_id_outputs). Empty "
         "(default): a slot per input."
     ))
+    arb_fair_tree: bool = cfg_field(default=False, dump=True, desc=(
+        "Beat variant, round robin: elect the slots (arb_groups) as the PULP rr_arb_tree "
+        "with FairArb and lock-in of an AXI mux, and the inputs of a slot as the one of "
+        "the mux merging them: down a binary tree steered by a pointer (the slot XOR the "
+        "pointer orders them), which a grant moves to the first slot after it among those "
+        "requesting, or among those requesting when the input was elected while blocked "
+        "(single_id_outputs, from the cycle after a grant). An input granted alone, or "
+        "elected alone while blocked, keeps the priority. False: the slot after the one "
+        "granted."
+    ))
+    ar_handshake: str = cfg_field(default="", dump=True, desc=(
+        "Beat variant: 0 or 1 per input, comma-separated (e.g. '0,1,0'). On an input "
+        "with 1, a read address goes into the election but is denied to its master, which "
+        "holds it, and is granted (retry) only when it goes to its output: an AXI ARREADY "
+        "rising when the address leaves the crossbar, not when it enters. A master keeping "
+        "one read address in a register then sees it stalled while it waits for its output. "
+        "Empty (default): a read is granted when it enters the input."
+    ))
+    single_id_initiators: str = cfg_field(default="", dump=True, desc=(
+        "Beat variant, with single_id_outputs: 0 or 1 per input, comma-separated. On an "
+        "input with 1, each initiator (req->initiator) is an ID of its own, as the cores "
+        "behind a per2axi bridge each with its AXI ID: a burst of another initiator than "
+        "the one in flight waits as one of another input. Empty (default): an input is "
+        "one ID."
+    ))
     lock_in: bool = cfg_field(default=False, dump=True, desc=(
         "Beat variant, with rr_arb_tree: an elected request the output cannot take for "
         "its max_pending_per_dir or rw_exclusive keeps the output until it goes, as an "
@@ -390,6 +415,9 @@ class Router(gvsoc.systree.Component):
        ``combinational``,          –, –,   –,   yes
        ``axi_node_arb``,           –, –,   –,   yes
        ``arb_groups``,             –, –,   –,   yes
+       ``arb_fair_tree``,          –, –,   –,   yes
+       ``ar_handshake``,           –, –,   –,   yes
+       ``single_id_initiators``,   –, –,   –,   yes
        mapping ``max_pending_bursts``, –, –, –, yes
 
     Fields not used by the selected kind are still packed into the compiled

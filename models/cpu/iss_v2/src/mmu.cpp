@@ -272,36 +272,57 @@ void Mmu::timed_tlb_fill(int index)
         }
         tlb.fill(entry, this->current_virt_addr, this->current_level);
 
-        // A walk reads a PTE per level through the D$, once the walk before it and a TLB
-        // flush are over (cva6_ptw.sv)
-        int64_t cycles = this->iss.clock.get_cycles();
-        int64_t start = std::max(cycles, this->walker_free);
-        this->walker_free = start + CONFIG_GVSOC_ISS_MMU_WALK_CYCLES +
-            (this->nb_levels - this->current_level) * CONFIG_GVSOC_ISS_MMU_WALK_LEVEL_CYCLES;
-        int64_t walk = this->walker_free - cycles;
-
         this->trace.msg(vp::Trace::LEVEL_DEBUG, "TLB miss (%s, virt_addr: 0x%lx, level: %d, "
-            "entry: %d, walk cycles: %ld)\n", insn ? "insn" : "data", this->current_virt_addr,
-            this->current_level, entry, walk);
+            "entry: %d)\n", insn ? "insn" : "data", this->current_virt_addr,
+            this->current_level, entry);
 
-        if (insn)
-        {
-            this->insn_walk_cycles += walk;
-        }
-        else
-        {
-            this->iss.exec.stall_cycles_inc(walk);
-        }
+        this->timed_walk();
     }
 
     tlb.touch(entry);
     entries[index] = entry;
+}
+
+// Charge the walk which ended at the current level, on a leaf or on a fault
+void Mmu::timed_walk()
+{
+    // A walk reads a PTE per level through the D$, once the walk before it and a TLB
+    // flush are over (cva6_ptw.sv)
+    int64_t cycles = this->iss.clock.get_cycles();
+    int64_t start = std::max(cycles, this->walker_free);
+    // A non-leaf PTE at the last level leaves current_level at -1
+    int level = std::max(this->current_level, 0);
+    this->walker_free = start + CONFIG_GVSOC_ISS_MMU_WALK_CYCLES +
+        (this->nb_levels - level) * CONFIG_GVSOC_ISS_MMU_WALK_LEVEL_CYCLES;
+    int64_t walk = this->walker_free - cycles;
+
+    this->trace.msg(vp::Trace::LEVEL_DEBUG, "Walk (level: %d, walk cycles: %ld)\n",
+        this->current_level, walk);
+
+    if (this->access_type & ACCESS_INSN)
+    {
+        this->insn_walk_cycles += walk;
+    }
+    else
+    {
+        this->iss.exec.stall_cycles_inc(walk);
+    }
 }
 #endif
 
 void Mmu::raise_exception()
 {
     this->walk_pending = false;
+
+#ifdef CONFIG_GVSOC_ISS_MMU_TLB_ENTRIES
+    // The fault comes at the end of the walk, unless the TLB held the translation (a
+    // permission fault)
+    MmuTimedTlb &tlb = (this->access_type & ACCESS_INSN) ? this->itlb : this->dtlb;
+    if (tlb.lookup(this->current_virt_addr) < 0)
+    {
+        this->timed_walk();
+    }
+#endif
 
     // Report the faulting virtual address in both tval registers, the exception
     // will be taken in the mode selected by medeleg.

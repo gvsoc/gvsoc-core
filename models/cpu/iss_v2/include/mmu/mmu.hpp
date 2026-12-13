@@ -150,6 +150,7 @@ private:
     // TLB timing model, through a walk if it was not there, and the functional TLB entry at
     // index is tied to its entry
     void timed_tlb_fill(int index);
+    void timed_walk();
     MmuTimedTlb itlb;
     MmuTimedTlb dtlb;
     // Entry of the timing model each functional entry belongs to, -1 for none

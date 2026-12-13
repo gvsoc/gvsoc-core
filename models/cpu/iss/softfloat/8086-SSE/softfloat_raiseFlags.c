@@ -36,7 +36,11 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "platform.h"
 #include "softfloat.h"
+#ifdef CONFIG_GVSOC_ISS_V2
+#include "cpu/iss_v2/include/iss.hpp"
+#else
 #include "cpu/iss/include/iss.hpp"
+#endif
 
 /*----------------------------------------------------------------------------
 | Raises the exceptions specified by `flags'.  Floating-point traps can be

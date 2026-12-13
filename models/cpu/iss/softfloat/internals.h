@@ -37,7 +37,11 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #ifndef internals_h
 #define internals_h 1
 
+#ifdef CONFIG_GVSOC_ISS_V2
+#include "cpu/iss_v2/include/iss.hpp"
+#else
 #include "cpu/iss/include/iss.hpp"
+#endif
 #include <stdbool.h>
 #include <stdint.h>
 #include "primitives.h"

@@ -21,9 +21,14 @@
 
 #pragma once
 
+#ifdef CONFIG_GVSOC_ISS_V2
+#include "cpu/iss/include/isa_lib/int.h"
+#include "cpu/iss_v2/include/isa_lib/macros.h"
+#else
 #include "cpu/iss/include/iss_core.hpp"
 #include "cpu/iss/include/isa_lib/int.h"
 #include "cpu/iss/include/isa_lib/macros.h"
+#endif
 
 static inline uint32_t float_add_32(Iss *iss, uint32_t a, uint32_t b, uint32_t mode)
 {
@@ -56,3 +61,7 @@ static inline uint32_t float_nmsub_32(Iss *iss, uint32_t a, uint32_t b, uint32_t
     return LIB_FF_CALL4(lib_flexfloat_nmsub_round, a, b, c, 8, 23, mode);
 }
 
+static inline uint64_t float_madd_64(Iss *iss, uint64_t a, uint64_t b, uint64_t c, uint32_t mode)
+{
+    return LIB_FF_CALL4(lib_flexfloat_madd_round, a, b, c, 11, 52, mode);
+}

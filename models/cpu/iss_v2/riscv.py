@@ -504,10 +504,11 @@ class RiscvCommon(st.Component):
             ])
             self.add_c_flags(['-DSOFTFLOAT_FAST_INT64=1'])
 
-        elif float_lib == 'flexfloat':
-            self.add_sources([
-                "cpu/iss/flexfloat/flexfloat.c",
-            ])
+        # Always there, as in iss v1: native and softfloat only replace some of
+        # the operations, the others still go through flexfloat
+        self.add_sources([
+            "cpu/iss/flexfloat/flexfloat.c",
+        ])
 
 
 

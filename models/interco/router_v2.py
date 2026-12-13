@@ -308,6 +308,13 @@ class RouterConfig(Config, HasSize):
         "masters of an AXI port do (e.g. '1,0,0,2'). Not used for the writes taken in "
         "order (write_order_depth). Empty (default): round robin."
     ))
+    arb_groups: str = cfg_field(default="", dump=True, desc=(
+        "Beat variant, round robin: the arbitration slot of each input, comma-separated "
+        "(e.g. '0,1,2,3,2'). Inputs sharing a slot take one turn of the round robin "
+        "between them, in turn, as masters merged by a mux in front of the router, while "
+        "keeping their own transactions (their own ID with single_id_outputs). Empty "
+        "(default): a slot per input."
+    ))
     lock_in: bool = cfg_field(default=False, dump=True, desc=(
         "Beat variant, with rr_arb_tree: an elected request the output cannot take for "
         "its max_pending_per_dir or rw_exclusive keeps the output until it goes, as an "
@@ -382,6 +389,7 @@ class Router(gvsoc.systree.Component):
        ``max_pending_bursts``,     –, –,   –,   yes
        ``combinational``,          –, –,   –,   yes
        ``axi_node_arb``,           –, –,   –,   yes
+       ``arb_groups``,             –, –,   –,   yes
        mapping ``max_pending_bursts``, –, –, –, yes
 
     Fields not used by the selected kind are still packed into the compiled

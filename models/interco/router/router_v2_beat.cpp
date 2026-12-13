@@ -198,6 +198,8 @@ public:
     // over whenever the channel frees with a period the number of inputs
     // divides (a DMA sending bursts of a fixed length).
     int rr_next[NB_CHANNELS] = {0, 0};
+    // arb_groups: per slot, the member of the slot whose turn it is
+    std::vector<int> rr_inner[NB_CHANNELS];
     // Order of the write bursts on this output (cfg.write_order_depth > 0): the
     // inputs whose write address was taken, oldest first. Only the first one
     // sends its beats. An entry is `started` once its first beat went, and
@@ -388,10 +390,17 @@ private:
     // round-robin of that channel elects among those.
     void release_write_lock(OutputPort *out, BurstEntry *slot_idx, bool first_beat, bool last_beat,
         bool pure_write);
+    // `blocked_too`: an input the bursts of another ID in flight block
+    // (single_id_outputs) counts, as it requests the mux in front of the ID
+    // remapper all the same
     bool is_candidate(InputPort *in, OutputPort *out, int ch, int64_t now,
-        bool ignore_lock=false);
+        bool ignore_lock=false, bool blocked_too=false);
     void update_write_order(OutputPort *out, int64_t now);
-    bool wins_election(int input_idx, OutputPort *out, int ch, int64_t now);
+    // `for_id`: the election is for an address that takes the ID of the
+    // output (a burst's first beat whose address was not taken ahead): with
+    // single_id_outputs, the inputs another ID blocks compete for it too
+    bool wins_election(int input_idx, OutputPort *out, int ch, int64_t now,
+        bool for_id=false);
     // Response FSM: each cycle it releases the outputs back-pressured on the
     // previous cycle (one beat/cycle/input pacing), letting their downstream
     // re-send the held beat.
@@ -499,6 +508,17 @@ private:
     // again when the output it was denied by is ready
     bool reelects(InputPort *in, int ch);
     int input_index(InputPort *in);
+    // Round robin: rank of input i on the channel of the output (the lower,
+    // the sooner its turn), and the turn given to input i. rr_next is a slot
+    // of arb_groups, which inputs sharing one take in turn.
+    int rr_rank(OutputPort *out, int ch, int i);
+    void rr_grant(OutputPort *out, int ch, int i);
+    // arb_groups: slot of each input, its place among the inputs of its slot,
+    // the number of inputs of each slot and the number of slots
+    std::vector<int> arb_slot;
+    std::vector<int> arb_member;
+    std::vector<int> arb_slot_size;
+    int arb_nb_slots = 0;
     // axi_node_arb: leaf of each input, and number of leaves (0: not used)
     std::vector<int> axi_leaf;
     int axi_nb_leaves = 0;
@@ -743,6 +763,41 @@ RouterBeat::RouterBeat(vp::ComponentConf &config)
             this->trace.fatal("axi_node_arb and rr_arb_tree are exclusive\n");
         }
     }
+    if (this->cfg.arb_groups != nullptr && this->cfg.arb_groups[0] != 0)
+    {
+        // Slot of each input, comma-separated
+        std::string list = this->cfg.arb_groups;
+        size_t pos = 0;
+        while (pos <= list.size())
+        {
+            size_t end = list.find(',', pos);
+            if (end == std::string::npos) end = list.size();
+            this->arb_slot.push_back(std::stoi(list.substr(pos, end - pos)));
+            pos = end + 1;
+        }
+        if ((int)this->arb_slot.size() != nb_input)
+        {
+            this->trace.fatal("arb_groups gives %d slots for %d inputs\n",
+                (int)this->arb_slot.size(), nb_input);
+        }
+        if (this->cfg.rr_arb_tree || !this->axi_leaf.empty())
+        {
+            this->trace.fatal("arb_groups is for the round robin, not rr_arb_tree or "
+                "axi_node_arb\n");
+        }
+    }
+    else
+    {
+        for (int i = 0; i < nb_input; i++) this->arb_slot.push_back(i);
+    }
+    for (int i = 0; i < nb_input; i++)
+    {
+        int slot = this->arb_slot[i];
+        if (slot < 0) this->trace.fatal("arb_groups: negative slot\n");
+        if (slot >= (int)this->arb_slot_size.size()) this->arb_slot_size.resize(slot + 1, 0);
+        this->arb_member.push_back(this->arb_slot_size[slot]++);
+    }
+    this->arb_nb_slots = (int)this->arb_slot_size.size();
     this->max_pending_per_input = this->cfg.max_pending_bursts_per_input;
     if (this->max_pending_per_input < 0)
     {
@@ -798,6 +853,10 @@ RouterBeat::RouterBeat(vp::ComponentConf &config)
         out->max_pending_per_dir = m.max_pending_per_dir;
         out->rw_exclusive = m.rw_exclusive;
         out->counts = out->max_pending > 0 || out->max_pending_per_dir > 0 || out->rw_exclusive;
+        for (int ch = 0; ch < NB_CHANNELS; ch++)
+        {
+            out->rr_inner[ch].assign(this->arb_nb_slots, 0);
+        }
         this->entries.push_back(out);
         // Bind the per-output bus master to the named port. resp() and retry()
         // dispatch back through RouterBeat::resp_muxed / retry_muxed keyed by
@@ -1301,7 +1360,7 @@ vp::IoReqStatus RouterBeat::req_muxed(vp::Block *__this, vp::IoReq *req, int por
 }
 
 bool RouterBeat::is_candidate(InputPort *in, OutputPort *out, int ch, int64_t now,
-    bool ignore_lock)
+    bool ignore_lock, bool blocked_too)
 {
     InputPort::Queue &queue = in->queue[ch];
     if (queue.pending.empty()) return false;
@@ -1341,7 +1400,8 @@ bool RouterBeat::is_candidate(InputPort *in, OutputPort *out, int ch, int64_t no
     if (beat->is_first && this->out_full(out, ch, now)) return false;
     if (this->write_addr_pending(in, beat, slot)) return false;
     bool taken = this->write_addr_taken(in, beat, slot);
-    if (beat->is_first && !taken && this->single_id_blocked(in, out, ch)) return false;
+    if (beat->is_first && !taken && !blocked_too && this->single_id_blocked(in, out, ch))
+        return false;
     if (beat->is_first && !taken && this->single_id_held(in, out, ch)) return false;
     // Without lock-in, a request the output cannot take in its direction is
     // not elected
@@ -1469,9 +1529,11 @@ void RouterBeat::update_write_order(OutputPort *out, int64_t now)
     {
         int granted = -1;
         bool virt = false;
-        for (int k = 0; k < n && granted == -1; k++)
+        int best = -1;
+        for (int j = 0; j < n; j++)
         {
-            int j = (out->rr_next[ch] + k) % n;
+            int rank = this->rr_rank(out, ch, j);
+            if (granted != -1 && rank >= best) continue;
             bool waiting = false;
             for (auto &entry : order)
             {
@@ -1484,16 +1546,19 @@ void RouterBeat::update_write_order(OutputPort *out, int64_t now)
                 in->queue[ch].pending.front().req->is_first)
             {
                 granted = j;
+                virt = false;
+                best = rank;
             }
             else if (!order.empty() && order.front().input == j && order.front().started)
             {
                 granted = j;
                 virt = true;
+                best = rank;
             }
         }
         if (granted == -1) break;
         order.push_back({granted, false, virt});
-        out->rr_next[ch] = (granted + 1) % n;
+        this->rr_grant(out, ch, granted);
     }
 }
 
@@ -1562,7 +1627,8 @@ void RouterBeat::take_write_addrs(std::vector<bool> &aw_used, int64_t now)
         if (this->single_id_held(in, out, ch)) continue;
         if (this->single_id_blocked(in, out, ch))
         {
-            if (out->single_id_waiting[ch] == nullptr && this->wins_election(i, out, ch, now))
+            if (out->single_id_waiting[ch] == nullptr && this->wins_election(i, out, ch, now,
+                true))
             {
                 out->single_id_waiting[ch] = in;
             }
@@ -1579,19 +1645,41 @@ void RouterBeat::take_write_addrs(std::vector<bool> &aw_used, int64_t now)
             out->single_id_count[ch]++;
             if (out->single_id_waiting[ch] == in) out->single_id_waiting[ch] = nullptr;
         }
-        out->rr_next[ch] = (i + 1) % (int)this->inputs.size();
+        this->rr_grant(out, ch, i);
     }
 }
 
-bool RouterBeat::wins_election(int input_idx, OutputPort *out, int ch, int64_t now)
+int RouterBeat::rr_rank(OutputPort *out, int ch, int i)
+{
+    int slot = this->arb_slot[i];
+    int size = this->arb_slot_size[slot];
+    int rank = (slot - out->rr_next[ch] + this->arb_nb_slots) % this->arb_nb_slots;
+    return rank * (int)this->inputs.size() +
+        (this->arb_member[i] - out->rr_inner[ch][slot] + size) % size;
+}
+
+void RouterBeat::rr_grant(OutputPort *out, int ch, int i)
+{
+    int slot = this->arb_slot[i];
+    out->rr_next[ch] = (slot + 1) % this->arb_nb_slots;
+    out->rr_inner[ch][slot] = (this->arb_member[i] + 1) % this->arb_slot_size[slot];
+}
+
+bool RouterBeat::wins_election(int input_idx, OutputPort *out, int ch, int64_t now,
+    bool for_id)
 {
     int n = (int)this->inputs.size();
-    int rank = (input_idx - out->rr_next[ch] + n) % n;
+    int rank = this->rr_rank(out, ch, input_idx);
     for (int j = 0; j < n; j++)
     {
         if (j == input_idx) continue;
-        if ((j - out->rr_next[ch] + n) % n < rank &&
-            (this->is_candidate(this->inputs[j], out, ch, now) ||
+        // With single_id_outputs, the inputs another ID blocks request the
+        // mux in front of the ID remapper too (the AR or AW mux): one of them
+        // elected keeps the output until it goes (lock-in). The data beats of
+        // a burst whose address went ahead are not on that mux.
+        if (this->rr_rank(out, ch, j) < rank &&
+            (this->is_candidate(this->inputs[j], out, ch, now, false,
+                for_id && this->cfg.single_id_outputs) ||
              (ch == this->channel_of(true) && this->write_addr_output(this->inputs[j]) == out &&
               !this->single_id_blocked(this->inputs[j], out, ch) &&
               !this->single_id_held(this->inputs[j], out, ch))))
@@ -1741,8 +1829,11 @@ void RouterBeat::fsm_handler(vp::Block *__this, vp::ClockEvent *event)
         {
             if (out->single_id_waiting[ch] == nullptr && !_this->cfg.rr_arb_tree &&
                 _this->axi_nb_leaves == 0 && !(write_order && ch == _this->channel_of(true)) &&
-                _this->wins_election(i, out, ch, now))
+                _this->wins_election(i, out, ch, now, true))
             {
+                _this->trace.msg(vp::Trace::LEVEL_TRACE, "Elected while the output is held by "
+                    "another ID (input: %d, output: %d, addr: 0x%lx)\n", i, out->id,
+                    beat->get_addr());
                 out->single_id_waiting[ch] = in;
             }
             continue;
@@ -1784,7 +1875,8 @@ void RouterBeat::fsm_handler(vp::Block *__this, vp::ClockEvent *event)
             if (out->write_order.empty() || out->write_order.front().input != i) continue;
         }
         // Several inputs want this channel: the round-robin elects one.
-        else if (!_this->cfg.rr_arb_tree && !axi_arb && !_this->wins_election(i, out, ch, now)) continue;
+        else if (!_this->cfg.rr_arb_tree && !axi_arb &&
+            !_this->wins_election(i, out, ch, now, beat->is_first && !addr_taken)) continue;
         bool opens_burst = beat->is_first && !ordered;
 
         // Lock the output channel to this input for the beats of a burst, so
@@ -1826,6 +1918,12 @@ void RouterBeat::fsm_handler(vp::Block *__this, vp::ClockEvent *event)
             slot.counted_on_single_id = true;
             if (out->single_id_waiting[ch] == in) out->single_id_waiting[ch] = nullptr;
         }
+        if (beat->is_first)
+        {
+            _this->trace.msg(vp::Trace::LEVEL_TRACE, "Burst opens (input: %d, output: %d, "
+                "addr: 0x%lx, size: %lu, write: %d)\n", i, out->id, beat->get_addr(),
+                beat->get_size(), beat->get_is_write());
+        }
         vp::IoReqStatus st = _this->forward_beat(in, out, slot_idx, beat);
         if (st == vp::IO_REQ_GRANTED)
         {
@@ -1841,7 +1939,7 @@ void RouterBeat::fsm_handler(vp::Block *__this, vp::ClockEvent *event)
         // without another election): the others go first next time.
         if (opens_burst)
         {
-            out->rr_next[ch] = (i + 1) % n;
+            _this->rr_grant(out, ch, i);
             if (axi_arb && st == vp::IO_REQ_GRANTED)
             {
                 out->axi_cnt[ch] = (out->axi_cnt[ch] + 1) % _this->axi_nb_leaves;
@@ -2286,7 +2384,7 @@ void RouterBeat::retry_muxed(vp::Block *__this, int port, vp::IoRetryChannel cha
         if (reelect && st == vp::IO_REQ_GRANTED)
         {
             self->axi_cnt[c] = (self->axi_cnt[c] + 1) % _this->axi_nb_leaves;
-            self->rr_next[c] = (_this->input_index(in) + 1) % (int)_this->inputs.size();
+            _this->rr_grant(self, c, _this->input_index(in));
         }
         if (st == vp::IO_REQ_DENIED)
         {

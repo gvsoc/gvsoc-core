@@ -214,6 +214,12 @@ private:
     unsigned int line_size_bits = 0;
     unsigned int nb_sets_bits = 0;
     unsigned int nb_sets = 0;
+    // Set of a line (its address over the line size): cfg.set_index_shift
+    // bits above the line offset are skipped
+    unsigned int set_of(uint32_t tag) const
+    {
+        return (tag >> this->cfg.set_index_shift) & (this->nb_sets - 1);
+    }
 
     bool enabled = false;
 
@@ -694,7 +700,7 @@ void Cache::try_prefetch()
 
     unsigned int addr = this->prefetch_addr;
     unsigned int tag = addr >> this->line_size_bits;
-    unsigned int line_index = tag & (this->nb_sets - 1);
+    unsigned int line_index = this->set_of(tag);
 
     this->prefetch_wanted = false;
 
@@ -864,7 +870,7 @@ void Cache::flush_line_op(unsigned int addr)
 {
     this->trace.msg(vp::Trace::LEVEL_INFO, "Flushing cache line (addr: 0x%x)\n", addr);
     unsigned int tag = addr >> this->line_size_bits;
-    unsigned int line_index = tag & (this->nb_sets - 1);
+    unsigned int line_index = this->set_of(tag);
     for (unsigned int i = 0; i < this->cfg.ways; i++)
     {
         cache_line_t *line = &this->lines[line_index * this->cfg.ways + i];
@@ -924,7 +930,7 @@ cache_line_t *Cache::get_line(vp::IoReq *req, unsigned int *line_index,
     unsigned int line_size = 1U << this->line_size_bits;
 
     *tag = offset >> this->line_size_bits;
-    *line_index = *tag & (this->nb_sets - 1);
+    *line_index = this->set_of(*tag);
     *line_offset = offset & (line_size - 1);
 
     this->trace.msg(vp::Trace::LEVEL_TRACE,

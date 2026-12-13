@@ -91,6 +91,13 @@ class CacheConfig(Config):
         "miss on a line already being refilled waits for that refill. Not supported "
         "with the prefetcher."
     ))
+    set_index_shift: int = cfg_field(default=0, dump=True, desc=(
+        "Number of line address bits above the line offset skipped by the set index: "
+        "the set is (address >> (log2(line_size) + set_index_shift)) modulo the number "
+        "of sets. For one bank of a cache interleaved on its lines in front of it, whose "
+        "bank bits are the same for all its lines (the PULP L1.5 banks). 0 (default): "
+        "the set index starts right above the line offset."
+    ))
     refill_banks: int = cfg_field(default=1, dump=True, desc=(
         "With max_refills > 1, number of banks the refill table is split between "
         "(a power of two): a line belongs to the bank given by its line address "
@@ -372,6 +379,11 @@ class Cache(Component):
         everything behind the refill in flight; more lets the cache
         serve hits and start other refills meanwhile, see *Several
         refills in flight* above. Default: ``1``.
+
+    ``set_index_shift``
+        Line address bits above the line offset the set index skips, for
+        one bank of a cache interleaved on its lines in front of it.
+        Default: ``0``.
 
     ``refill_banks``
         With ``max_refills`` above 1, number of banks the refill table

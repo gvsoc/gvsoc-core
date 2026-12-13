@@ -97,7 +97,7 @@ class WtDcacheConfig(Config):
     wbuffer_depth: int = cfg_field(default=8, dump=True, desc=(
         "Number of words the coalescing write buffer holds. A store to a word it holds "
         "merges into it; otherwise it needs a free entry, which is freed when the write of "
-        "the word is acknowledged."
+        "the word is acknowledged. A power of 2, at most 32 (the round-robin arbiter)."
     ))
     wbuffer_word_size: int = cfg_field(default=8, dump=True, desc=(
         "Size in bytes of a word of the write buffer"
@@ -191,9 +191,13 @@ class WtDcache(gvsoc.systree.Component):
       LFSR), an uncached read does not.
     - **Stores** enter the store buffer of the core, leave it in order for the write buffer
       (``store_commit_delay`` after entering at the earliest, one per cycle), are merged
-      into the word of the write buffer they write, or take a free one. The write buffer
-      sends the words it holds to the next level, ``max_write_tx`` in flight; a word is
-      freed when its write is acknowledged, and sent again if written meanwhile. Stores do
+      into the word of the write buffer they write, or take the first free one. The write
+      buffer sends the words it holds to the next level, one per cycle, ``max_write_tx`` in
+      flight, the next one picked among the words with bytes to send by a round-robin
+      arbiter (common_cells ``rr_arb_tree``, as in the RTL); a word is freed when its write
+      is acknowledged, and sent again if written meanwhile. The write buffer is simulated
+      cycle by cycle, up to the cycle each store reaches it and by an event at the cycles
+      something happens in it. Stores do
       not allocate lines (write-through, no write allocate). A store leaves the store buffer
       only after the data of the loads before it (in-order commit).
     - **Loads and stores**: a load whose ``alias_mask`` bits match a store still in the

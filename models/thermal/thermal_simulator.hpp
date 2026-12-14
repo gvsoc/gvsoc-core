@@ -6,16 +6,24 @@
 
 #pragma once
 
+#include <cstdint>
 #include <vector>
+
+struct ThermalPower
+{
+    double dynamic_w;
+    double leakage_w;
+    double temperature_c;
+    double total() const { return dynamic_w + leakage_w; }
+};
 
 /**
  * @brief Thermal simulator interface
  *
  * The thermal model component periodically hands the average power consumed
  * at each sync point over the elapsed interval to a thermal simulator, which
- * returns the new temperature of each sync point. The built-in RC model below
- * is a stand-in for a future connection to an external thermal simulator
- * speaking the same interface.
+ * returns the new temperature of each sync point. Both backends use the
+ * same sampling event and power accounting.
  */
 class ThermalSimulator
 {
@@ -25,15 +33,16 @@ public:
     /**
      * @brief Advance the thermal state by one interval
      *
-     * @param dt      Interval duration, in seconds
+     * @param duration_ps Interval duration, in picoseconds
      * @param power_w Average power consumed at each sync point over the
      *                interval, in W
      * @param temp_c  Temperature of each sync point, in celsius. Contains the
      *                previous temperatures on entry, must be updated with the
      *                new ones.
+     * @param final   Termination notification, possibly with a partial interval.
      */
-    virtual void update(double dt, const std::vector<double> &power_w,
-        std::vector<double> &temp_c) = 0;
+    virtual void update(int64_t duration_ps, const std::vector<ThermalPower> &power_w,
+        std::vector<double> &temp_c, bool final) = 0;
 };
 
 /**
@@ -55,12 +64,15 @@ public:
     {
     }
 
-    void update(double dt, const std::vector<double> &power_w,
-        std::vector<double> &temp_c) override
+    void update(int64_t duration_ps, const std::vector<ThermalPower> &power_w,
+        std::vector<double> &temp_c, bool final) override
     {
+        // The built-in model has always run on complete periods only.
+        if (final) return;
+        double dt = duration_ps * 1e-12;
         for (size_t i = 0; i < power_w.size(); i++)
         {
-            double target = power_w[i] * this->rth[i] + this->temp_ambient;
+            double target = power_w[i].total() * this->rth[i] + this->temp_ambient;
             double factor = dt / this->tau[i];
             // Keep the discretized exponential stable when the update period
             // is longer than the time constant

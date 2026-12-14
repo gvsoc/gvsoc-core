@@ -81,6 +81,8 @@ class ThermalSyncPointConfig(Config):
         "'chip/cluster'). The power consumption of the whole subtree below "
         "this component is sampled and its temperature is set."
     ))
+    initial_c: float = cfg_field(default=25.0, desc="Initial temperature from external solver")
+    voltage_v: float = cfg_field(default=0.0, desc="Positive initial supply voltage, or 0 to leave unchanged")
     rth: float = cfg_field(default=10.0, desc=(
         "Thermal resistance to ambient, in K/W (built-in RC simulator only)"
     ))
@@ -110,6 +112,10 @@ class ThermalModelConfig(Config):
     rebuilding the target.
     """
 
+    # Private launcher channel. The file descriptors are inherited by the
+    # simulator only for an explicitly selected external solver.
+    sample_fd: Annotated[int, Runtime] = cfg_field(default=-1, desc="External thermal power samples")
+    feedback_fd: Annotated[int, Runtime] = cfg_field(default=-1, desc="External thermal feedback")
     period: Annotated[int, Runtime] = cfg_field(default=10_000_000_000, dump=True, desc=(
         "Sampling/update period, in picoseconds (default 10ms). Every period, "
         "the power consumed at each sync point is given to the thermal "
@@ -306,11 +312,11 @@ class ThermalModel(gvsoc.systree.Component):
        point component, so that temperature-dependent power tables
        (typically leakage) are re-evaluated.
 
-    For now the thermal simulator is a built-in fake: each sync point is
+    With the default built-in RC simulator, each sync point is
     an independent first-order RC network to ambient
     (``T += dt/tau * (P*Rth + T_amb - T)``). The simulator sits behind a
-    small C++ interface (``thermal_simulator.hpp``) so it can later be
-    replaced by a connection to an external thermal simulator.
+    small C++ interface (``thermal_simulator.hpp``) which also supports
+    an external solver selected with the ``--thermal`` launcher option.
 
     Each sync point exposes a real-valued VCD trace ``temp_<name>`` with
     its temperature, and a child trace ``temp_<name>/power`` with the
@@ -390,6 +396,24 @@ class ThermalModel(gvsoc.systree.Component):
         # file (or the config) stays the way to enable them by default.
         if self._verbose.get_value():
             self.get_config().verbose = True
+
+    def connect_thermal_solver(self, sample_fd, feedback_fd, period_ps, domains):
+        """Bind one run to the launcher, keeping existing GUI names for matching paths."""
+        config = self.get_config()
+        points = {'/' + p.component_path.lstrip('/'): p for p in config.sync_points}
+        selected = []
+        for index, domain in enumerate(domains):
+            path = domain['path']
+            point = points.get(path)
+            if point is None:
+                point = ThermalSyncPointConfig(name=f'domain_{index}', component_path=path)
+            point.initial_c = domain['temperature_c']
+            point.voltage_v = domain.get('voltage_v', 0.0)
+            selected.append(point)
+        config.sync_points = selected
+        config.period = period_ps
+        config.sample_fd = sample_fd
+        config.feedback_fd = feedback_fd
 
     def gen_gui(self, parent_signal):
         # Declare the temperature (and sampled power) of every sync point as

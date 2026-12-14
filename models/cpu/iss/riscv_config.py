@@ -87,6 +87,12 @@ class IssConfig(Config):
     memory_size: int = cfg_field(default=0, fmt="hex", desc=(
         "Size of the memory accessed directly, when has_memory is True"
     ))
+    separate_scalar_domain: bool = cfg_field(default=False, desc=(
+        "Expose scalar energy under scalar_power, separately from the vector unit"
+    ))
+    spatz_power: list[PowerSourceConfig] = cfg_field(default_factory=list, desc=(
+        "Named background and activity sources for the Spatz vector unit"
+    ))
     power_insn_groups: list[PowerSourceConfig] = cfg_field(default_factory=list, desc=(
         "Energy of the instructions, indexed by ISA power group"
     ))

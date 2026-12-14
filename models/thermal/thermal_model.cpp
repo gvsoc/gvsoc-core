@@ -8,8 +8,7 @@
 //
 // Periodically samples the power consumed at each configured sync point
 // (a component path whose top power trace covers the whole subtree),
-// hands the powers to a thermal simulator (the built-in RC model for
-// now, see thermal_simulator.hpp), and applies the returned temperatures
+// hands the powers to a thermal simulator (see thermal_simulator.hpp), and applies the returned temperatures
 // back onto the power sources so that temperature-dependent power tables
 // are re-evaluated.
 //
@@ -26,6 +25,7 @@
 #include <thermal/thermal_model/thermal_model_config.hpp>
 
 #include "thermal_simulator.hpp"
+#include "external_thermal_simulator.hpp"
 
 class ThermalModel : public vp::Component
 {
@@ -44,11 +44,15 @@ private:
         // Power sampled at each update (W), exposed as a child of the
         // temperature trace ("temp_<name>/power")
         vp::Trace power_trace;
-        double prev_energy = 0.0;
+        double prev_dynamic = 0.0;
+        double prev_leakage = 0.0;
     };
 
     void start() override;
     void reset(bool active) override;
+    void stop() override;
+    void sample(bool final);
+    int64_t last_sample_ps = 0;
     static void event_handler(vp::Block *__this, vp::TimeEvent *event);
 
     static std::vector<std::string> split_path(const std::string &path);
@@ -57,7 +61,7 @@ private:
     vp::Trace trace;
     std::unique_ptr<ThermalSimulator> simulator;
     std::vector<SyncPoint *> sync_points;
-    std::vector<double> power_w;
+    std::vector<ThermalPower> power_w;
     std::vector<double> temp_c;
     // False when power modeling is disabled, in which case the model stays
     // fully inert (no periodic event)
@@ -80,7 +84,9 @@ ThermalModel::ThermalModel(vp::ComponentConf &config)
         point->name = point_cfg.name;
         point->path = point_cfg.component_path;
         traces.new_trace_event_real("temp_" + point->name, &point->temp_trace);
-        point->temp_trace.event_real(this->cfg.temp_init);
+        double initial = this->cfg.sample_fd >= 0 ? point_cfg.initial_c : this->cfg.temp_init;
+        this->temp_c.push_back(initial);
+        point->temp_trace.event_real(initial);
         // The sampled power, as a child of the temperature trace so both
         // show up together in the GUI trace tree
         traces.new_trace_event_real("temp_" + point->name + "/power",
@@ -92,10 +98,12 @@ ThermalModel::ThermalModel(vp::ComponentConf &config)
         tau.push_back(point_cfg.tau);
     }
 
-    this->simulator = std::make_unique<RcThermalSimulator>(
-        this->cfg.temp_ambient, rth, tau);
+    if (this->cfg.sample_fd >= 0)
+        this->simulator = std::make_unique<ExternalThermalSimulator>(this->cfg.sample_fd, this->cfg.feedback_fd);
+    else if (!this->sync_points.empty())
+        this->simulator = std::make_unique<RcThermalSimulator>(
+            this->cfg.temp_ambient, std::move(rth), std::move(tau));
     this->power_w.resize(this->sync_points.size());
-    this->temp_c.assign(this->sync_points.size(), this->cfg.temp_init);
 }
 
 
@@ -124,8 +132,12 @@ void ThermalModel::start()
         top = top->get_parent();
     }
 
-    for (SyncPoint *point : this->sync_points)
+    if (this->cfg.period <= 0)
+        this->trace.fatal("Thermal sampling period must be positive\n");
+
+    for (size_t i = 0; i < this->sync_points.size(); ++i)
     {
+        SyncPoint *point = this->sync_points[i];
         point->block = top->get_block_from_path(split_path(point->path));
         if (point->block == NULL)
         {
@@ -134,11 +146,11 @@ void ThermalModel::start()
             return;
         }
 
-        point->block->power.temperature_set_all(this->cfg.temp_init);
-
-        double dynamic, leakage;
-        point->block->power.get_total_energy(&dynamic, &leakage);
-        point->prev_energy = dynamic + leakage;
+        double voltage = this->cfg.sync_points[i].voltage_v;
+        if (this->cfg.sample_fd >= 0 && voltage > 0.0)
+            point->block->power.voltage_set_all(voltage);
+        point->block->power.temperature_set_all(this->temp_c[i]);
+        point->block->power.get_total_energy(&point->prev_dynamic, &point->prev_leakage);
     }
 }
 
@@ -158,47 +170,77 @@ void ThermalModel::event_handler(vp::Block *__this, vp::TimeEvent *event)
 {
     ThermalModel *_this = (ThermalModel *)__this;
 
-    // First sample every sync point, so that applying a temperature (which
-    // re-injects background/leakage power) cannot disturb the reading of
-    // another point
-    for (size_t i = 0; i < _this->sync_points.size(); i++)
+    _this->sample(false);
+    // A sampler alone must not keep an otherwise idle platform running.
+    if (_this->cfg.sample_fd < 0 || _this->time.get_engine()->next_event_time_get() >= 0)
+        event->enqueue(_this->cfg.period);
+}
+
+
+void ThermalModel::stop()
+{
+    if (this->enabled && this->cfg.sample_fd >= 0)
     {
-        SyncPoint *point = _this->sync_points[i];
-
-        double dynamic, leakage;
-        point->block->power.get_total_energy(&dynamic, &leakage);
-        double energy = dynamic + leakage;
-
-        // Energy counters are in W.ps, dividing the delta by the period in
-        // picoseconds gives the average power in W
-        _this->power_w[i] = (energy - point->prev_energy) / _this->cfg.period;
-        point->prev_energy = energy;
+        this->enabled = false;
+        this->event.cancel();
+        this->sample(true);
     }
+}
 
-    _this->simulator->update((double)_this->cfg.period * 1e-12, _this->power_w,
-        _this->temp_c);
 
-    for (size_t i = 0; i < _this->sync_points.size(); i++)
+void ThermalModel::sample(bool final)
+{
+    int64_t now = this->time.get_time();
+    int64_t elapsed = now - this->last_sample_ps;
+    this->last_sample_ps = now;
+
+    // Take every snapshot before applying any temperature. Termination at
+    // an exact boundary still notifies the solver but carries no samples.
+    if (elapsed > 0)
     {
-        SyncPoint *point = _this->sync_points[i];
-
-        point->block->power.temperature_set_all(_this->temp_c[i]);
-        point->temp_trace.event_real(_this->temp_c[i]);
-        point->power_trace.event_real(_this->power_w[i]);
-
-        _this->trace.msg(vp::TraceLevel::DEBUG,
-            "Updated sync point (name: %s, power: %f W, temp: %f C)\n",
-            point->name.c_str(), _this->power_w[i], _this->temp_c[i]);
-
-        if (_this->cfg.verbose)
+        for (size_t i = 0; i < this->sync_points.size(); ++i)
         {
-            printf("[%ld] thermal %s power_w=%.9f temp_c=%.3f\n",
-                _this->time.get_time(), point->name.c_str(), _this->power_w[i],
-                _this->temp_c[i]);
+            SyncPoint *point = this->sync_points[i];
+            double dynamic, leakage;
+            point->block->power.get_total_energy(&dynamic, &leakage);
+            this->power_w[i] = {(dynamic - point->prev_dynamic) / elapsed,
+                                (leakage - point->prev_leakage) / elapsed,
+                                point->block->power.get_temperature()};
+            point->prev_dynamic = dynamic;
+            point->prev_leakage = leakage;
         }
     }
 
-    _this->event.enqueue(_this->cfg.period);
+    try
+    {
+        this->simulator->update(elapsed, this->power_w, this->temp_c, final);
+    }
+    catch (const std::exception &error)
+    {
+        this->trace.fatal("Thermal simulator failed: %s\n", error.what());
+    }
+    if (final) return;
+
+    for (size_t i = 0; i < this->sync_points.size(); i++)
+    {
+        SyncPoint *point = this->sync_points[i];
+
+        point->block->power.temperature_set_all(this->temp_c[i]);
+        point->temp_trace.event_real(this->temp_c[i]);
+        point->power_trace.event_real(this->power_w[i].total());
+
+        this->trace.msg(vp::TraceLevel::DEBUG,
+            "Updated sync point (name: %s, power: %f W, temp: %f C)\n",
+            point->name.c_str(), this->power_w[i].total(), this->temp_c[i]);
+
+        if (this->cfg.verbose)
+        {
+            printf("[%ld] thermal %s power_w=%.9f temp_c=%.3f\n",
+                this->time.get_time(), point->name.c_str(), this->power_w[i].total(),
+                this->temp_c[i]);
+        }
+    }
+
 }
 
 

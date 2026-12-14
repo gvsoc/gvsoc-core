@@ -47,6 +47,13 @@ void Timing::build()
     this->iss.top.traces.new_trace_event_string("user_file", &user_file_trace_event);
     this->iss.top.traces.new_trace_event("user_line", &user_line_trace_event, 32);
 
+    vp::Block *source_block = &this->iss.top;
+    if (this->iss.cfg.separate_scalar_domain)
+    {
+        this->scalar_power_domain = new vp::Block(&this->iss.top, "scalar_power");
+        source_block = this->scalar_power_domain;
+    }
+
     // Power tables from the compiled config: power_insn_groups indexed by isa
     // power group, and the named stall/background sources. Without instruction
     // groups, a single inert instruction source is used.
@@ -55,24 +62,29 @@ void Timing::build()
         this->insn_groups_power.resize(this->iss.cfg.power_insn_groups_count);
         for (size_t i = 0; i < this->iss.cfg.power_insn_groups_count; i++)
         {
-            vp::new_power_source_from_config(this->iss.top.power, "power_insn_" + std::to_string(i),
+            vp::new_power_source_from_config(source_block->power, "power_insn_" + std::to_string(i),
                 &this->insn_groups_power[i], this->iss.cfg.power_insn_groups[i]);
         }
     }
     else
     {
         this->insn_groups_power.resize(1);
-        vp::new_power_source_from_config(this->iss.top.power, "power_insn",
+        vp::new_power_source_from_config(source_block->power, "power_insn",
             &this->insn_groups_power[0], decltype(this->iss.cfg.power.stall_first){});
     }
 
-    vp::new_power_source_from_config(this->iss.top.power, "power_stall_first",
+    vp::new_power_source_from_config(source_block->power, "power_stall_first",
         &this->power_stall_first, this->iss.cfg.power.stall_first);
-    vp::new_power_source_from_config(this->iss.top.power, "power_stall_next",
+    vp::new_power_source_from_config(source_block->power, "power_stall_next",
         &this->power_stall_next, this->iss.cfg.power.stall_next);
 
-    vp::new_power_source_from_config(this->iss.top.power, "background", &background_power,
+    vp::new_power_source_from_config(source_block->power, "background", &background_power,
         this->iss.cfg.power.background);
+    if (this->scalar_power_domain != nullptr)
+    {
+        this->background_power.leakage_power_start();
+        this->background_power.dynamic_power_start();
+    }
 
     for (int i = 0; i < 32; i++)
     {

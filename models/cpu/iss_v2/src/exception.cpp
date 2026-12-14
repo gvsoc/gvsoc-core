@@ -65,12 +65,14 @@ void Exception::raise(iss_reg_t pc, int id)
 #ifdef CONFIG_GVSOC_ISS_RISCV_EXCEPTIONS
     if (next_mode == PRIV_M)
     {
-        pc = this->iss.csr.mtvec.value;
+        // The base, without the mode bits (vectored mode, CONFIG_GVSOC_ISS_IRQ_VECTORED,
+        // only applies to interrupts)
+        pc = this->iss.csr.mtvec.value & ~(iss_reg_t)3;
         this->iss.csr.mcause.value = id;
     }
     else
     {
-        pc = this->iss.csr.stvec.value;
+        pc = this->iss.csr.stvec.value & ~(iss_reg_t)3;
         this->iss.csr.scause.value = id;
     }
 #else

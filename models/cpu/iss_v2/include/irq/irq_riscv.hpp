@@ -57,6 +57,10 @@ public:
     bool stvec_access(iss_insn_t *insn, bool is_write, iss_reg_t &value);
 
     bool mtvec_set(iss_addr_t base);
+    // The value of mtvec or stvec once written, and the entry of an interrupt in it
+    // (vectored mode with CONFIG_GVSOC_ISS_IRQ_VECTORED, its alignment)
+    iss_reg_t tvec_value(iss_reg_t value);
+    iss_addr_t tvec_entry(iss_reg_t tvec, int irq);
     bool stvec_set(iss_addr_t base);
     void global_enable(int enable);
     void cache_flush();

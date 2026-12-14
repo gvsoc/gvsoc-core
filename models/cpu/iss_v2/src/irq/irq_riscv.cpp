@@ -218,7 +218,7 @@ bool IrqRiscv::mtvec_access(iss_insn_t *insn, bool is_write, iss_reg_t &value)
     if (is_write)
     {
         this->mtvec_set(value);
-        this->iss.csr.mtvec.value = value & ~1;
+        this->iss.csr.mtvec.value = this->tvec_value(value);
         return false;
     }
     else
@@ -232,13 +232,41 @@ bool IrqRiscv::stvec_access(iss_insn_t *insn, bool is_write, iss_reg_t &value)
     if (is_write)
     {
         this->stvec_set(value);
-        this->iss.csr.stvec.value = value & ~1;
+        this->iss.csr.stvec.value = this->tvec_value(value);
         return false;
     }
     else
     {
         return true;
     }
+}
+
+iss_reg_t IrqRiscv::tvec_value(iss_reg_t value)
+{
+#ifdef CONFIG_GVSOC_ISS_IRQ_VECTORED
+    // Vectored mode (mode 1): the base aligned on CONFIG_GVSOC_ISS_IRQ_VECTORED bytes
+    // (256 on CVA6, csr_regfile.sv), the mode kept; any other mode is direct
+    if ((value & 3) == 1)
+    {
+        return (value & ~(iss_reg_t)(CONFIG_GVSOC_ISS_IRQ_VECTORED - 1)) | 1;
+    }
+    return value & ~(iss_reg_t)3;
+#else
+    // Direct mode only
+    return value & ~(iss_reg_t)1;
+#endif
+}
+
+iss_addr_t IrqRiscv::tvec_entry(iss_reg_t tvec, int irq)
+{
+#ifdef CONFIG_GVSOC_ISS_IRQ_VECTORED
+    // An interrupt enters a vectored table at base + 4 * cause
+    if ((tvec & 3) == 1)
+    {
+        return (tvec & ~(iss_reg_t)3) + 4 * irq;
+    }
+#endif
+    return tvec & ~(iss_reg_t)3;
 }
 
 bool IrqRiscv::mtvec_set(iss_addr_t base)
@@ -368,7 +396,7 @@ int IrqRiscv::check()
                     this->iss.csr.mstatus.mie = 0;
                     this->iss.csr.mstatus.mpie = this->iss.irq.irq_enable.get();
                     this->iss.csr.mstatus.mpp = this->iss.core.mode_get();
-                    this->iss.exec.current_insn = this->iss.csr.mtvec.value;
+                    this->iss.exec.current_insn = this->tvec_entry(this->iss.csr.mtvec.value, irq);
                     this->iss.csr.mcause.value = (1ULL << (ISS_REG_WIDTH - 1)) | (unsigned int)irq;
                 }
                 else
@@ -377,7 +405,7 @@ int IrqRiscv::check()
                     this->iss.csr.mstatus.sie = 0;
                     this->iss.csr.mstatus.spie = this->iss.irq.irq_enable.get();
                     this->iss.csr.mstatus.spp = this->iss.core.mode_get();
-                    this->iss.exec.current_insn = this->iss.csr.stvec.value;
+                    this->iss.exec.current_insn = this->tvec_entry(this->iss.csr.stvec.value, irq);
                     this->iss.csr.scause.value = (1ULL << (ISS_REG_WIDTH - 1)) | (unsigned int)irq;
                 }
                 this->iss.core.mode_set(next_mode);

@@ -686,7 +686,14 @@ bool StdDcache::apply_store(SbEntry &entry)
 
     if (entry.cached)
     {
-        ready = this->wait_mshr(entry.addr, ready, true);
+        int64_t unblocked = this->wait_mshr(entry.addr, ready, true);
+        if (unblocked > ready)
+        {
+            // It waited for the line the miss handler serves (WAIT_MSHR): its replay comes
+            // after the release
+            unblocked += this->cfg.store_mshr_replay;
+        }
+        ready = unblocked;
         entry.tag_cycle = ready;
         int way = this->find_way(entry.addr);
         if (way != -1)

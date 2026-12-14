@@ -111,6 +111,11 @@ class StdDcacheConfig(Config):
         "Cycles a store which hits takes in the store port of the cache (a tag read, then the "
         "write: IDLE, WAIT_TAG, STORE_REQ); it leaves the store buffer at the last one"
     ))
+    store_mshr_replay: int = cfg_field(default=0, dump=True, desc=(
+        "Cycles a store which waited for the MSHR, its set being the one the miss handler "
+        "serves (cache_ctrl.sv WAIT_MSHR), takes after the MSHR is released before its tag "
+        "read: the SRAM again once the miss handler has written the line"
+    ))
     uncached_store_cycles: int = cfg_field(default=3, dump=True, desc=(
         "Cycles an uncached store takes in the store port, to its write being accepted by the "
         "bypass port (it does not wait for the write response)"

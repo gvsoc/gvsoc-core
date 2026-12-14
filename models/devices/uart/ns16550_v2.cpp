@@ -334,7 +334,7 @@ bool Ns16550::load(unsigned int addr, size_t len, uint8_t *bytes)
         val = msr;
         break;
     case UART_SCR:
-        val = scr;
+        val = this->cfg.scratch ? scr : 0;
         break;
     default:
         ret = false;

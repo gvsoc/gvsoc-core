@@ -189,7 +189,11 @@ private:
 
     std::deque<SbEntry> store_buffer;
     int64_t last_sb_leave;
+    // Cycle the response of the last uncached write comes back
+    int64_t last_write_resp;
     std::deque<UncachedWrite> uncached_writes;
+    // Response cycles of the uncached writes sent, in order (with uncached_max_outstanding)
+    std::deque<int64_t> uncached_inflight;
     // The last cycles the load port read the SRAM
     std::deque<int64_t> load_sram;
 
@@ -266,7 +270,9 @@ void StdDcache::reset(bool active)
         this->flush_end = 0;
         this->store_buffer.clear();
         this->last_sb_leave = -1;
+        this->last_write_resp = -1;
         this->uncached_writes.clear();
+        this->uncached_inflight.clear();
         this->load_sram.clear();
         this->write_event.cancel();
         this->last_line = UINT64_MAX;
@@ -603,6 +609,11 @@ vp::IoReqStatus StdDcache::handle_load(vp::IoReq *req, int64_t now)
     int64_t send = start + this->cfg.miss_delay;
     // The uncached stores before it are written first (the bypass port keeps them in order)
     this->send_uncached(INT64_MAX);
+    if (this->cfg.uncached_load_wait_write)
+    {
+        // The bypass port sends the read once the writes before it are answered
+        send = std::max(send, this->last_write_resp);
+    }
     vp::IoReqStatus status = this->output.req(req);
     if (status != vp::IO_REQ_DONE)
     {
@@ -733,7 +744,25 @@ bool StdDcache::apply_store(SbEntry &entry)
     else
     {
         // Through the bypass port: its write reaches the next level once accepted, which a
-        // device (an interrupt controller) sees then
+        // device (an interrupt controller) sees then. With all the writes it can have in
+        // flight, it takes the store the cycle after the response of the oldest.
+        int max_outstanding = this->cfg.uncached_max_outstanding;
+        if (max_outstanding > 0)
+        {
+            if ((int)(this->uncached_inflight.size() + this->uncached_writes.size()) >=
+                max_outstanding)
+            {
+                // Their responses are needed: the writes waiting for their cycle go now
+                this->send_uncached(INT64_MAX);
+            }
+            while (!this->uncached_inflight.empty() &&
+                (this->uncached_inflight.front() < ready ||
+                (int)this->uncached_inflight.size() >= max_outstanding))
+            {
+                ready = std::max(ready, this->uncached_inflight.front() + 1);
+                this->uncached_inflight.pop_front();
+            }
+        }
         leave = ready + this->cfg.uncached_store_cycles - 1;
         this->store_free = leave + 1;
         UncachedWrite write;
@@ -970,6 +999,12 @@ void StdDcache::send_uncached(int64_t until)
         if (status != vp::IO_REQ_DONE)
         {
             this->trace.fatal("The next level must answer uncached stores synchronously\n");
+        }
+        int64_t resp = write.cycle + req->get_full_latency() + this->cfg.uncached_write_resp;
+        this->last_write_resp = std::max(this->last_write_resp, resp);
+        if (this->cfg.uncached_max_outstanding > 0)
+        {
+            this->uncached_inflight.push_back(resp);
         }
         if (req->get_resp_status() != vp::IO_RESP_OK)
         {

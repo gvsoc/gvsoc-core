@@ -124,6 +124,21 @@ class StdDcacheConfig(Config):
         "Cycles from an uncached store leaving the store port to its write reaching the next "
         "level (the bypass port and the bus), when a device sees it"
     ))
+    uncached_load_wait_write: bool = cfg_field(default=False, dump=True, desc=(
+        "An uncached load is sent once the response of the uncached writes before it came "
+        "back (the bypass port of std_nbdcache serving one transaction after the other), "
+        "instead of once they left the store port"
+    ))
+    uncached_write_resp: int = cfg_field(default=0, dump=True, desc=(
+        "Cycles from an uncached write reaching the next level plus its latency to its "
+        "response being seen by the bypass port (may be negative): when an uncached load "
+        "with uncached_load_wait_write, or a store over uncached_max_outstanding, can go"
+    ))
+    uncached_max_outstanding: int = cfg_field(default=0, dump=True, desc=(
+        "Uncached writes the bypass port has in flight at most (the bypass arbiter of "
+        "miss_handler.sv: MaxOutstandingStores - 1): an uncached store finding them all in "
+        "flight leaves the store port the cycle after the response of the oldest. 0: no limit."
+    ))
     alias_mask: int = cfg_field(default=0xFF8, fmt="hex", dump=True, desc=(
         "Address bits a load compares with the stores of the store buffer (CVA6: the page "
         "offset bits 11:3). A load matching one waits until it has left."

@@ -21,7 +21,8 @@ LsuV2::LsuV2(Iss &iss)
       log_size(iss, "lsu/size", ISS_REG_WIDTH, vp::SignalCommon::ResetKind::HighZ),
       log_is_write(iss, "lsu/is_write", 1, vp::SignalCommon::ResetKind::HighZ),
       stalled(iss, "lsu/stalled", 1),
-      io_req_denied(iss, "lsu/req_denied", 1)
+      io_req_denied(iss, "lsu/req_denied", 1),
+      fence_i_event(&iss, &LsuV2::fence_i_handler)
 {
     iss.traces.new_trace("lsu", &this->trace, vp::DEBUG);
 
@@ -214,7 +215,24 @@ void LsuV2::fence_i()
     if (this->dcache_ctrl.is_bound())
     {
         this->dcache_ctrl.sync(DCACHE_CTRL_FENCE_I);
+        // The fence.i is over once the data cache is done with it: the stores written and,
+        // for a cache flushing on fence.i, the flush over. The flush of the instruction cache
+        // goes on meanwhile: both hold the core.
+        int64_t drained = 0;
+        this->dcache_ctrl.sync_back(&drained);
+        int64_t now = this->iss.clock.get_cycles();
+        if (drained > now && !this->fence_i_event.is_enqueued())
+        {
+            this->iss.exec.retain_inc();
+            this->fence_i_event.enqueue(drained - now);
+        }
     }
+}
+
+void LsuV2::fence_i_handler(vp::Block *__this, vp::ClockEvent *event)
+{
+    Iss *iss = (Iss *)__this;
+    iss->exec.retain_dec();
 }
 
 bool LsuV2::fence()

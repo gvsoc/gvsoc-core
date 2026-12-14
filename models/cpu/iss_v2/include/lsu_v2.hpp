@@ -189,6 +189,10 @@ public:
     vp::WireMaster<int64_t> dcache_ctrl;
     // A fence.i: the data cache writes its stores, which the instruction fetch must see
     void fence_i();
+    // Holds the core until the data cache is done with a fence.i (retained, so that the wait
+    // overlaps with the one of the instruction cache flush)
+    static void fence_i_handler(vp::Block *__this, vp::ClockEvent *event);
+    vp::ClockEvent fence_i_event;
 
 protected:
     // Allocate a request. Returns NULL if no entry is free and the core

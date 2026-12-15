@@ -88,8 +88,8 @@ void Exception::invalid_access(iss_reg_t pc, uint64_t addr, uint64_t size, vp::I
 {
     if (this->iss.gdbserver.gdbserver)
     {
-        this->trace.msg(vp::Trace::LEVEL_WARNING,"Invalid access (pc: 0x%" PRIxFULLREG ", offset: 0x%" PRIxFULLREG ", size: 0x%x, opcode: %d)\n",
-                        this->iss.exec.current_insn, addr, size, opcode);
+        this->trace.msg(vp::Trace::LEVEL_WARNING,"Invalid access (pc: 0x%" PRIxFULLREG ", offset: 0x%" PRIx64 ", size: 0x%" PRIx64 ", opcode: %d)\n",
+                        this->iss.exec.current_insn, addr, size, (int)opcode);
         this->iss.exec.retain_inc();
         this->iss.exec.halted.set(true);
         this->iss.gdbserver.gdbserver->signal(&this->iss.gdbserver, vp::Gdbserver_engine::SIGNAL_BUS);
@@ -97,8 +97,8 @@ void Exception::invalid_access(iss_reg_t pc, uint64_t addr, uint64_t size, vp::I
     else
     {
         vp_warning_always(&this->trace,
-                        "Invalid access (pc: 0x%" PRIxFULLREG ", offset: 0x%" PRIxFULLREG ", size: 0x%x, opcode: %d)\n",
-                        this->iss.exec.current_insn, addr, size, opcode);
+                        "Invalid access (pc: 0x%" PRIxFULLREG ", offset: 0x%" PRIx64 ", size: 0x%" PRIx64 ", opcode: %d)\n",
+                        this->iss.exec.current_insn, addr, size, (int)opcode);
     }
 
 #ifdef CONFIG_GVSOC_ISS_RISCV_EXCEPTIONS

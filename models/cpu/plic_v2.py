@@ -25,14 +25,18 @@ class PlicV2Config(Config):
     ndev: int = cfg_field(default=0, desc=(
         "Number of interrupt sources"
     ))
+    nb_harts: int = cfg_field(default=1, desc=(
+        "Number of harts: two contexts each (M, then S mode), an m_irq and an s_irq output"
+    ))
 
 
 class PlicV2(gvsoc.systree.Component):
     """io_v2 variant of Plic, answering every access inline."""
 
-    def __init__(self, parent, name, ndev=0):
+    def __init__(self, parent, name, ndev=0, nb_harts=1):
 
-        super(PlicV2, self).__init__(parent, name, config=PlicV2Config(ndev=ndev))
+        super(PlicV2, self).__init__(parent, name, config=PlicV2Config(ndev=ndev,
+            nb_harts=nb_harts))
 
         self.add_sources(['cpu/plic_v2.cpp'])
 

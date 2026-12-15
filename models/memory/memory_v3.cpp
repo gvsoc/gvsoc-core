@@ -127,6 +127,9 @@ private:
 
     // LR/SC reservation table. Keyed on ``req->initiator`` (void* in v2).
     std::map<void *, uint64_t> res_table;
+    // Drops the reservations a write to [addr, addr + size) touches, whoever made them
+    // (axi_riscv_atomics: a write by any initiator ends the reservations of its word)
+    void clear_reservations(uint64_t addr, uint64_t size);
 
     bool free_mem = false;
     vp::Signal<uint64_t> log_addr;
@@ -385,6 +388,9 @@ vp::IoReqStatus Memory::req(vp::Block *__this, vp::IoReq *req)
     }
     else if (req->get_opcode() == vp::IoReqOpcode::WRITE)
     {
+#ifdef CONFIG_ATOMICS
+        _this->clear_reservations(offset, size);
+#endif
         return _this->handle_write(offset, size, data, req->get_strb());
     }
     else
@@ -606,12 +612,7 @@ vp::IoReqStatus Memory::handle_atomic(uint64_t addr, uint64_t size, uint8_t *in_
             auto it = this->res_table.find(initiator);
             if (it != this->res_table.end() && it->second == addr)
             {
-                for (auto &e : this->res_table) {
-                    if (e.second >= addr && e.second < addr + size)
-                    {
-                        e.second = -1;
-                    }
-                }
+                this->clear_reservations(addr, size);
                 result   = operand;
                 prev_val = 0;
             }
@@ -643,10 +644,29 @@ vp::IoReqStatus Memory::handle_atomic(uint64_t addr, uint64_t size, uint8_t *in_
     }
     if (is_write)
     {
+        // The SC cleared them already
+        if (opcode != vp::IoReqOpcode::SC)
+        {
+            this->clear_reservations(addr, size);
+        }
         this->handle_write(addr, size, (uint8_t *)&result);
     }
 
     return vp::IO_REQ_DONE;
+}
+
+
+void Memory::clear_reservations(uint64_t addr, uint64_t size)
+{
+    for (auto &e : this->res_table)
+    {
+        // A reservation covers its 8-byte word
+        uint64_t word = e.second & ~(uint64_t)7;
+        if (e.second != (uint64_t)-1 && word < addr + size && word + 8 > addr)
+        {
+            e.second = -1;
+        }
+    }
 }
 
 

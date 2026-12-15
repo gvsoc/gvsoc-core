@@ -1271,10 +1271,17 @@ vp::IoReqStatus HpdDcache::handle_amo(vp::IoReq *req, int64_t now)
     {
         done = start + this->cfg.sc_fail_latency;
     }
+    else if (lrsc)
+    {
+        done = start + next_latency + this->cfg.lrsc_latency;
+    }
     else
     {
-        done = start + (lrsc ? next_latency : next_latency * this->cfg.amo_accesses) +
-            (lrsc ? this->cfg.lrsc_latency : this->cfg.amo_latency);
+        // An AMO is a read then a write at the next level: its latency twice. What it
+        // reports as the duration of the request (an atomics unit there, its wait and its
+        // execution) is counted once.
+        done = start + req->get_latency() * this->cfg.amo_accesses + req->get_duration() +
+            this->cfg.amo_latency;
     }
     done += hit_cycles;
     this->block_end = std::max(this->block_end, done);

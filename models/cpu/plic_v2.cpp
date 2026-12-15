@@ -255,13 +255,20 @@ void Plic::context_update(const plic_context_t *c)
 {
     uint32_t best_id = context_best_pending(c);
     bool active = best_id != 0;
+    // (a hart without a core keeps its contexts, unconnected)
     if (c->mmode)
     {
-        this->m_irq_itf[c->proc_id].sync(active);
+        if (this->m_irq_itf[c->proc_id].is_bound())
+        {
+            this->m_irq_itf[c->proc_id].sync(active);
+        }
     }
     else
     {
-        this->s_irq_itf[c->proc_id].sync(active);
+        if (this->s_irq_itf[c->proc_id].is_bound())
+        {
+            this->s_irq_itf[c->proc_id].sync(active);
+        }
     }
 }
 
@@ -487,7 +494,7 @@ Plic::Plic(vp::ComponentConf &config)
 
     new_slave_port("input", &this->input_itf);
     bool smode = true;
-    int nb_procs = 1;
+    int nb_procs = this->cfg.nb_harts;
 
     this->ndev = this->cfg.ndev;
 

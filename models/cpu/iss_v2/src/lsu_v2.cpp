@@ -268,6 +268,30 @@ bool LsuV2::fence()
     return true;
 }
 
+bool LsuV2::cbo(iss_addr_t addr, int command)
+{
+    // Checked like a store (Zicbom), on the physical address of its line
+    iss_addr_t phys_addr;
+    bool use_mem_array;
+    if (this->iss.mmu.store_virt_to_phys(addr, phys_addr, use_mem_array))
+    {
+        return this->translation_stall();
+    }
+
+    if (this->dcache_ctrl.is_bound())
+    {
+        this->dcache_ctrl.sync(dcache_ctrl_cbo((DcacheCtrl)command, phys_addr));
+        int64_t drained = 0;
+        this->dcache_ctrl.sync_back(&drained);
+        int64_t now = this->iss.clock.get_cycles();
+        if (drained > now)
+        {
+            this->iss.exec.stall_cycles_inc(drained - now);
+        }
+    }
+    return false;
+}
+
 void LsuV2::data_retry(vp::Block *__this, vp::IoRetryChannel)
 {
     LsuV2 *_this = (LsuV2 *)__this;

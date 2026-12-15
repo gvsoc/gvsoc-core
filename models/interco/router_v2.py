@@ -65,6 +65,9 @@ class RouterMapping(Config, HasSize):
     latency : int
         Per-mapping latency in cycles, applied on top of the per-router
         ``latency``. Used by the bandwidth and backpressure variants.
+    write_latency : int
+        Latency of the writes, when it differs from ``latency`` (-1: the same).
+        Bandwidth variant only.
     is_error : bool
         Marks this mapping as the error sink — requests resolving to it are
         responded with ``IO_RESP_INVALID``.
@@ -107,6 +110,12 @@ class RouterMapping(Config, HasSize):
     latency: int = cfg_field(default=0, dump=True, desc=(
         "Global latency applied to all incoming requests. This impacts the start "
         "time of the burst."
+    ))
+
+    write_latency: int = cfg_field(default=-1, dump=True, desc=(
+        "Latency of the write requests (opcode WRITE), when it differs from the one of "
+        "the reads, e.g. a write response coming back earlier than read data; -1: "
+        "``latency``. Only the bandwidth kind uses it."
     ))
 
     is_error: bool = cfg_field(default=False, dump=True, desc=(

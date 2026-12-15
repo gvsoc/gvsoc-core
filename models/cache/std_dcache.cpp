@@ -136,6 +136,9 @@ private:
     // The flush of the miss handler starting at `start`: every dirty line written back, every
     // line invalidated (or cleaned). Returns the cycle it is over.
     int64_t flush(int64_t start);
+    // A cache-block management instruction (DCACHE_CTRL_CBO_*) on the line of addr, by the
+    // miss handler from `start`, like the flush of one set. Returns the cycle it is over.
+    int64_t cbo(int command, uint64_t addr, int64_t start);
     // Cycle at which the stores are in the cache, the miss handler free and any flush over
     int64_t drain_cycle();
     static bool in_regions(std::vector<Region> &regions, uint64_t addr);
@@ -497,6 +500,38 @@ int64_t StdDcache::flush(int64_t start)
     this->store_free = std::max(this->store_free, cycle);
     this->load_free = std::max(this->load_free, cycle);
     this->trace.msg(vp::Trace::LEVEL_DEBUG, "Flush (start: %ld, end: %ld)\n", start, cycle);
+    return cycle;
+}
+
+
+int64_t StdDcache::cbo(int command, uint64_t addr, int64_t start)
+{
+    this->send_uncached(INT64_MAX);
+    int64_t cycle = start + this->cfg.flush_set_cycles;
+    int way = this->find_way(addr);
+    if (way != -1)
+    {
+        int set = (addr >> this->line_bits) & (this->nb_sets - 1);
+        int index = set * this->cfg.ways + way;
+        if (this->dirty[index] && command != DCACHE_CTRL_CBO_INVAL)
+        {
+            uint64_t base = addr & ~(uint64_t)(this->cfg.line_size - 1);
+            int64_t latency;
+            this->write_line(base, this->line_data(set, way), &latency);
+            cycle += this->cfg.flush_writeback_cycles + this->cfg.flush_set_cycles;
+        }
+        this->dirty[index] = 0;
+        if (command != DCACHE_CTRL_CBO_CLEAN)
+        {
+            this->valid[index] = 0;
+        }
+        this->last_line = UINT64_MAX;
+    }
+
+    this->flush_end = std::max(this->flush_end, cycle);
+    this->mh_free = std::max(this->mh_free, cycle);
+    this->trace.msg(vp::Trace::LEVEL_DEBUG, "CBO (command: %d, addr: 0x%lx, start: %ld, "
+        "end: %ld)\n", command, addr, start, cycle);
     return cycle;
 }
 
@@ -910,7 +945,10 @@ vp::IoReqStatus StdDcache::handle_amo(vp::IoReq *req, int64_t now)
     int64_t start = std::max(std::max(now + this->cfg.store_commit_delay, this->drain_cycle()),
         this->load_free);
     this->send_uncached(INT64_MAX);
-    int64_t end = this->cfg.amo_flush ? this->flush(start) : start;
+    // Without the flush, the line of the atomic is written back if dirty and invalidated, so
+    // that the next level computes it on the data of the core
+    int64_t end = this->cfg.amo_flush ? this->flush(start) :
+        this->cbo(DCACHE_CTRL_CBO_FLUSH, req->get_addr(), start) - this->cfg.flush_set_cycles;
 
     vp::IoReqStatus status = this->output.req(req);
     if (status != vp::IO_REQ_DONE)
@@ -1038,8 +1076,15 @@ void StdDcache::ctrl_sync(vp::Block *__this, int64_t value)
     // The miss handler flushes once the stores are in the cache and nothing goes on in it
     int64_t start = std::max(std::max(now, _this->drain_cycle()), _this->load_free);
 
-    switch (value)
+    switch (dcache_ctrl_command(value))
     {
+        case DCACHE_CTRL_CBO_CLEAN:
+        case DCACHE_CTRL_CBO_FLUSH:
+        case DCACHE_CTRL_CBO_INVAL:
+            _this->apply_all();
+            _this->cbo(dcache_ctrl_command(value), dcache_ctrl_addr(value), start);
+            break;
+
         case DCACHE_CTRL_FENCE:
             if (_this->cfg.flush_on_fence)
             {

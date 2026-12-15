@@ -175,6 +175,11 @@ public:
     bool atomic(iss_insn_t *insn, iss_addr_t addr, int size, int reg_in, int reg_out, vp::IoReqOpcode opcode);
 
     bool fence();
+    // A cache-block management instruction (Zicbom) on the line of the virtual address addr:
+    // the command (DCACHE_CTRL_CBO_*, cache/dcache_ctrl.hpp) goes to the data cache behind
+    // the control port, after the stores before it, and the core waits for the cache to be
+    // done with it, like for a fence. True if the instruction must be replayed.
+    bool cbo(iss_addr_t addr, int command);
 
     // Buffer ID of the base register of the access being issued, latched by
     // Regfile::memcheck_access_reg from the ISA handlers and consumed by the next

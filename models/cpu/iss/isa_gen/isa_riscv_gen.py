@@ -643,6 +643,21 @@ class Rv32i(IsaSubset):
 
 
 
+class Zicbom(IsaSubset):
+    """Cache-block management instructions (cbo.clean, cbo.flush, cbo.inval): sent to the
+    data cache by the io_v2 LSU (LsuV2::cbo), no-ops elsewhere"""
+
+    def __init__(self):
+        super().__init__(name='zicbom', instrs=[
+            Instr('cbo.inval', Format_F, '0000000 00000 ----- 010 00000 0001111'),
+            Instr('cbo.clean', Format_F, '0000000 00001 ----- 010 00000 0001111'),
+            Instr('cbo.flush', Format_F, '0000000 00010 ----- 010 00000 0001111'),
+        ], includes=[
+            '<cpu/iss/include/isa/zicbom.hpp>',
+        ])
+
+
+
 class Rv32m(IsaSubset):
 
     def __init__(self):
@@ -1086,6 +1101,9 @@ class RiscvIsa(Isa):
             elif isa == 'v':
                 misa |= 1 << 3
                 self.add_isa(Rv32v())
+
+        if 'zicbom' in self.extensions:
+            self.add_isa(Zicbom())
 
         if inc_priv:
             self.add_isa(Priv())

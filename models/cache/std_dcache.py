@@ -166,7 +166,8 @@ class StdDcacheConfig(Config):
         "Flush the cache on every fence.i (CVA6 DcacheFlushOnFenceI)"
     ))
     amo_flush: bool = cfg_field(default=True, dump=True, desc=(
-        "An atomic flushes the cache first, then goes to the next level (CVA6 std_nbdcache)"
+        "An atomic flushes the cache first, then goes to the next level (CVA6 std_nbdcache); "
+        "otherwise only its line is written back if dirty and invalidated"
     ))
     amo_latency: int = cfg_field(default=0, dump=True, desc=(
         "Cycles added to the latency of the accesses to the next level (amo_accesses) for an "

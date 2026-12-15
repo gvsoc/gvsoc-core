@@ -63,6 +63,8 @@ public:
     uint64_t remove_offset = 0;
     uint64_t add_offset = 0;
     int64_t mapping_latency = 0;
+    // Latency of the writes (mapping write_latency, the read one when negative)
+    int64_t mapping_write_latency = 0;
     // Bandwidth watermark: earliest (logical) cycle at which this output can accept
     // the next request. Advanced on every accepted forward.
     int64_t next_available_cycle = 0;
@@ -232,6 +234,7 @@ RouterBandwidth::RouterBandwidth(vp::ComponentConf &config)
         out->remove_offset = m.remove_offset;
         out->add_offset = m.add_offset;
         out->mapping_latency = m.latency;
+        out->mapping_write_latency = m.write_latency >= 0 ? m.write_latency : m.latency;
         this->entries.push_back(out);
         this->new_master_port(name, &out->itf);
 
@@ -282,7 +285,8 @@ vp::IoReqStatus RouterBandwidth::forward_inline(InputPort *in, vp::IoReq *req,
     // two series bandwidth routers streaming the same packet overlap, so the
     // end-to-end transfer time is the bottleneck, not the total. See
     // IoReq::get_duration() / get_full_latency().
-    int64_t head_latency = wait + this->cfg.latency + out->mapping_latency;
+    int64_t head_latency = wait + this->cfg.latency +
+        (req->get_opcode() == vp::WRITE ? out->mapping_write_latency : out->mapping_latency);
 
     // Translate the address — the only mutation we do BEFORE the forward, so
     // rollback on DENIED is one line.

@@ -44,8 +44,14 @@ static inline iss_reg_t cm_insn_handle(Iss *iss, iss_insn_t *insn, iss_reg_t pc,
     static int reg_list[] = {1, 8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27};
 
     // The number of registers to be saved is given by the rlist field (imm 0):
-    // 4 for ra, 5 for ra + s0, 15 for ra + s0-s10, and 0 for s0-s11.
+    // 4 for ra, 5 for ra + s0, then one more s register per value, s10 and
+    // s11 together. riscv_gwt: 15 for ra + s0-s10, 0 for ra + s0-s11.
+    // Ratified Zcmp: 15 for ra + s0-s11.
+#ifdef CONFIG_GVSOC_ISS_ZCMP_RATIFIED
+    int nb_regs = UIM_GET(0) == 15 ? 13 : UIM_GET(0) - 3;
+#else
     int nb_regs = (UIM_GET(0) - 3) & 0xf;
+#endif
     int nb_insns = nb_regs + 1 + ret + retz;
 
     iss_insn_t *table = insn->expand_table;
@@ -179,4 +185,74 @@ static inline iss_reg_t cm_popretz_exec(Iss *iss, iss_insn_t *insn, iss_reg_t pc
 static inline iss_reg_t cm_popret_exec(Iss *iss, iss_insn_t *insn, iss_reg_t pc)
 {
     return cm_insn_handle(iss, insn, pc, false, true, false);
+}
+
+
+// cm.mvsa01 (mv r1s, a0; mv r2s, a1) and cm.mva01s (mv a0, r1s; mv a1, r2s):
+// two moves, one per cycle as two micro-instructions, the s registers s0-s7
+// given by r1s' and r2s' (imms 0 and 1).
+static inline iss_reg_t cm_mv_handle(Iss *iss, iss_insn_t *insn, iss_reg_t pc, bool to_s)
+{
+    iss_insn_t *table = insn->expand_table;
+    if (table == NULL)
+    {
+        table = new iss_insn_t[2];
+        insn->expand_table = table;
+
+        for (int i = 0; i < 2; i++)
+        {
+            iss->insn_cache.insn_init(&table[i], 0);
+            // s0 and s1 are x8 and x9, s2 to s7 x18 to x23
+            int sreg = UIM_GET(i);
+            int s = sreg < 2 ? 8 + sreg : 16 + sreg;
+            int a = 10 + i;
+            int rd = to_s ? s : a;
+            int rs1 = to_s ? a : s;
+            // addi rd, rs1, 0
+            table[i].opcode = 0x13 | (rd << 7) | (rs1 << 15);
+            iss->decode.decode_pc(&table[i], insn->addr);
+        }
+
+        iss->insn_cache.register_insn_table(table);
+    }
+
+    int index = iss->exec.insn_table_index;
+
+    // No interrupt between the two moves
+    if (index == 0)
+    {
+        iss->exec.irq_locked++;
+    }
+
+    iss_insn_t *current = &table[index];
+    current->handler(iss, current, pc);
+
+    if (iss->exec.insn_is_stalled())
+    {
+        if (index == 0)
+        {
+            iss->exec.irq_locked--;
+        }
+        return pc;
+    }
+
+    if (index == 1)
+    {
+        iss->exec.irq_locked--;
+        iss->exec.insn_table_index = 0;
+        return pc + insn->size;
+    }
+
+    iss->exec.insn_table_index = 1;
+    return pc;
+}
+
+static inline iss_reg_t cm_mvsa01_exec(Iss *iss, iss_insn_t *insn, iss_reg_t pc)
+{
+    return cm_mv_handle(iss, insn, pc, true);
+}
+
+static inline iss_reg_t cm_mva01s_exec(Iss *iss, iss_insn_t *insn, iss_reg_t pc)
+{
+    return cm_mv_handle(iss, insn, pc, false);
 }

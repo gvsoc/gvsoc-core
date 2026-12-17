@@ -63,21 +63,29 @@ void Resources::attach_tag(std::string tag, int id)
 int64_t Resources::acquire(int id, Binding &binding, int bandwidth, int stall)
 {
     int64_t now = this->iss.clock.get_cycles();
-    int64_t wait = 0;
 
+    // The first cycle the instruction can go to its unit: once the
+    // multi-cycle operation in flight is done (non-blocking units), and the
+    // unit accepts it
+    int64_t start = now;
+    if (this->nonblocking && this->busy_until > start)
+    {
+        start = this->busy_until;
+    }
     if (bandwidth > 0)
     {
-        if (now < *binding.next_cycle)
+        if (start < *binding.next_cycle)
         {
-            wait = *binding.next_cycle - now;
-            *binding.next_cycle += bandwidth;
-            this->iss.exec.stall_cycles_inc(wait);
-            this->iss.timing.event_resource_stall(id, wait);
+            start = *binding.next_cycle;
         }
-        else
-        {
-            *binding.next_cycle = now + bandwidth;
-        }
+        *binding.next_cycle = start + bandwidth;
+    }
+
+    int64_t wait = start - now;
+    if (wait > 0)
+    {
+        this->iss.exec.stall_cycles_inc(wait);
+        this->iss.timing.event_resource_stall(id, wait);
     }
 
     // A blocking unit holds the core until its result is there
@@ -99,6 +107,17 @@ bool Resources::use(int id, int bandwidth, int stall)
     return true;
 }
 
+bool Resources::set_next_cost(int id, int bandwidth, int stall)
+{
+    if (id >= (int)this->bindings.size() || this->bindings[id].next_cycle == NULL)
+    {
+        return false;
+    }
+    this->bindings[id].next_bandwidth = bandwidth;
+    this->bindings[id].next_stall = stall;
+    return true;
+}
+
 void Resources::insn_account(iss_insn_t *insn)
 {
     if (insn->resource_id >= (int)this->bindings.size())
@@ -111,18 +130,43 @@ void Resources::insn_account(iss_insn_t *insn)
         return;
     }
 
+    int bandwidth = binding.bandwidth, stall = binding.stall;
+    if (binding.next_bandwidth >= 0)
+    {
+        bandwidth = binding.next_bandwidth;
+        stall = binding.next_stall;
+        binding.next_bandwidth = -1;
+    }
+
     int64_t now = this->iss.clock.get_cycles();
-    int64_t wait = this->acquire(insn->resource_id, binding, binding.bandwidth, binding.stall);
+    int latency = binding.latency;
+#ifdef CONFIG_GVSOC_ISS_REGFILE_SCOREBOARD
+    // A non-blocking unit holds the destinations instead of the core
+    if (this->nonblocking && stall > 0)
+    {
+        if (stall > latency)
+        {
+            latency = stall;
+        }
+        stall = 0;
+    }
+#endif
+    int64_t wait = this->acquire(insn->resource_id, binding, bandwidth, stall);
+    if (this->nonblocking && latency > binding.latency)
+    {
+        // The next instruction of a unit waits until this one is done
+        this->busy_until = now + wait + 1 + latency;
+    }
 
 #ifdef CONFIG_GVSOC_ISS_REGFILE_SCOREBOARD
     uint64_t mask = insn->sb_out_reg_mask;
-    if (binding.latency > 0 && mask != 0)
+    if (latency > 0 && mask != 0)
     {
         for (uint64_t m = mask; m != 0; m &= m - 1)
         {
             this->iss.regfile.sb_reg_invalid_set(__builtin_ctzll(m));
         }
-        this->pending.push_back({mask, now + wait + binding.latency});
+        this->pending.push_back({mask, now + wait + latency});
         this->schedule_release();
     }
 #endif
@@ -190,6 +234,8 @@ void Resources::reset(bool active)
             {
                 *binding.next_cycle = 0;
             }
+            binding.next_bandwidth = -1;
         }
+        this->busy_until = 0;
     }
 }

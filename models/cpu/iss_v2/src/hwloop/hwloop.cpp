@@ -33,6 +33,7 @@ void Hwloop::reset(bool active)
             this->count[i] = 0;
         }
         this->active = 0;
+        this->modified = false;
     }
 }
 
@@ -42,6 +43,7 @@ void Hwloop::set_start(int idx, iss_reg_t pc)
     this->trace.msg(vp::Trace::LEVEL_DEBUG,
         "Setting hwloop start (idx: %d, pc: 0x%lx)\n", idx, (unsigned long)pc);
     this->start_pc[idx] = pc;
+    this->modified = true;
 }
 
 
@@ -50,6 +52,7 @@ void Hwloop::set_end(int idx, iss_reg_t pc)
     this->trace.msg(vp::Trace::LEVEL_DEBUG,
         "Setting hwloop end (idx: %d, pc: 0x%lx)\n", idx, (unsigned long)pc);
     this->end_pc[idx] = pc;
+    this->modified = true;
 }
 
 
@@ -58,6 +61,7 @@ void Hwloop::set_count(int idx, iss_reg_t count)
     this->trace.msg(vp::Trace::LEVEL_DEBUG,
         "Setting hwloop count (idx: %d, count: %d)\n", idx, (int)count);
     this->count[idx] = count;
+    this->modified = true;
     if (count == 0)
     {
         this->active &= ~(1u << idx);

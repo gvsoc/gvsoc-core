@@ -60,6 +60,11 @@ public:
     iss_reg_t get_end(int idx) const   { return this->end_pc[idx]; }
     iss_reg_t get_count(int idx) const { return this->count[idx]; }
 
+    // Set when a loop register changes (setters, counter decrement), for the
+    // cores reporting the state of the loops (the el1 CV32E40P mstatus.XS),
+    // which clear it
+    bool modified;
+
     // True if going from the instruction at `from` to the one at `to` is the
     // jump back of an active loop, from its end to its start.
     inline bool is_loop_jump(iss_reg_t from, iss_reg_t to) const

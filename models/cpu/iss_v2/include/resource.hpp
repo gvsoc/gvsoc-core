@@ -48,6 +48,17 @@ public:
     // core on resource id with that cost in place of the one of the
     // binding (no scoreboard latency). False if the id is not bound.
     bool use(int id, int bandwidth, int stall);
+    // The next retiring instruction of resource id costs bandwidth and stall
+    // in place of those of the binding (its scoreboard latency is kept), for
+    // a cost which depends on the operands, known when the instruction
+    // executes, before it retires
+    bool set_next_cost(int id, int bandwidth, int stall);
+    // Non-blocking units (CV32E40P APU): an instruction whose unit would hold
+    // the core (stall) instead holds its destinations in the scoreboard for
+    // those cycles, so that only the instructions using them wait, and the
+    // next instruction of any unit waits until it is done (one multi-cycle
+    // operation at a time)
+    void set_nonblocking(bool nonblocking) { this->nonblocking = nonblocking; }
 
 private:
     struct Binding
@@ -58,6 +69,9 @@ private:
         int bandwidth = 0;
         int latency = 0;
         int stall = 0;
+        // Cost of the next instruction set by set_next_cost, -1 if none
+        int next_bandwidth = -1;
+        int next_stall = 0;
     };
 
     struct Pending
@@ -75,6 +89,11 @@ private:
     Iss &iss;
     vp::Trace trace;
     std::vector<Binding> bindings;
+    // See set_nonblocking
+    bool nonblocking = false;
+    // Non-blocking mode: first cycle at which the next instruction of a unit
+    // can issue, once the multi-cycle operation in flight is done
+    int64_t busy_until = 0;
     // Destinations held until the result of their instruction is there
     std::vector<Pending> pending;
     vp::ClockEvent release_event;

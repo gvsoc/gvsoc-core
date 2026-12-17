@@ -362,6 +362,12 @@ Format_CMPUSH = [
     UnsignedImm(1, Range(2, 2)),
 ]
 
+# cm.mvsa01 / cm.mva01s: the two s registers (s0-s7), r1s' and r2s'
+Format_CMMV = [
+    UnsignedImm(0, Range(7, 3)),
+    UnsignedImm(1, Range(2, 3)),
+]
+
 # Encodings for compressed instruction set
 
        # X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X
@@ -870,15 +876,26 @@ class PrivSmmu(IsaSubset):
 
 
 class Zcmp(IsaSubset):
+    """Zcmp push/pop. mv: also cm.mvsa01 and cm.mva01s, which the handlers of
+    the iss_v2 only have. The rlist encoding of the push/pop is the riscv_gwt
+    one (rlist 15 = {ra, s0-s10}, 0 = {ra, s0-s11}), or the ratified one
+    (rlist 15 = {ra, s0-s11}) with the define CONFIG_GVSOC_ISS_ZCMP_RATIFIED
+    of the ISA (iss_v2 only)."""
 
-    def __init__(self):
-        super().__init__(name='zcmp', instrs=[
+    def __init__(self, mv: bool=False):
+        instrs = [
             # Compressed ISA
             Instr('cm.push'    , Format_CMPUSH,'101 110 00- -- --- 10', is_macro_op=True),
             Instr('cm.pop'     , Format_CMPUSH,'101 110 10- -- --- 10', is_macro_op=True),
             Instr('cm.popretz' , Format_CMPUSH,'101 111 00- -- --- 10', is_macro_op=True),
             Instr('cm.popret'  , Format_CMPUSH,'101 111 10- -- --- 10', is_macro_op=True),
-        ])
+        ]
+        if mv:
+            instrs += [
+                Instr('cm.mvsa01', Format_CMMV, '101 011 --- 01 --- 10', is_macro_op=True),
+                Instr('cm.mva01s', Format_CMMV, '101 011 --- 11 --- 10', is_macro_op=True),
+            ]
+        super().__init__(name='zcmp', instrs=instrs)
 
 
 

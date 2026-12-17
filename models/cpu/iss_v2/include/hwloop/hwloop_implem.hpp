@@ -31,6 +31,7 @@ inline iss_reg_t Hwloop::check(iss_reg_t pc, iss_reg_t next_pc)
         if ((this->active & (1u << i)) && this->end_pc[i] == pc)
         {
             this->count[i]--;
+            this->modified = true;
             if (this->count[i] != 0)
             {
                 return this->start_pc[i];

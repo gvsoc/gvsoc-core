@@ -316,7 +316,7 @@ static inline unsigned int lib_MINU(Iss *s, unsigned int a, unsigned int b) { re
 static inline int lib_MINS(Iss *s, int a, int b) { return a < b ? a : b; }
 static inline unsigned int lib_MAXU(Iss *s, unsigned int a, unsigned int b) { return a > b ? a : b; }
 static inline int lib_MAXS(Iss *s, int a, int b) { return a > b ? a : b; }
-static inline int lib_ABS(Iss *s, int a) { return a >= 0 ? a : -a; }
+static inline unsigned int lib_ABS(Iss *s, int a) { return a < 0 ? -(unsigned int)a : a; }
 static inline unsigned int lib_AVGU(Iss *s, unsigned int a, unsigned int b) { return (a + b) >> 1; }
 static inline int lib_AVGS(Iss *s, int a, int b) { return (a + b) >> 1; }
 
@@ -324,7 +324,7 @@ static inline uint64_t lib_MINU_64(Iss *s, uint64_t a, uint64_t b) { return a < 
 static inline int64_t lib_MINS_64(Iss *s, int64_t a, int64_t b) { return a < b ? a : b; }
 static inline uint64_t lib_MAXU_64(Iss *s, uint64_t a, uint64_t b) { return a > b ? a : b; }
 static inline int64_t lib_MAXS_64(Iss *s, int64_t a, int64_t b) { return a > b ? a : b; }
-static inline int64_t lib_ABS_64(Iss *s, int64_t a) { return a < 0 ? -a : a; }
+static inline uint64_t lib_ABS_64(Iss *s, int64_t a) { return a < 0 ? -(uint64_t)a : a; }
 
 /*
  * CONDITIONAL OPERATIONS
